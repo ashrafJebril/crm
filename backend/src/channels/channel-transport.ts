@@ -32,6 +32,7 @@ export interface TransportConversation {
  *     when the provider step failed. It throws a channels.* HttpException for
  *     a request that cannot proceed (bad token, connected elsewhere). A
  *     provider without it answers 400 channels.transport_unavailable.
+ *  5. `typing` (optional) is the AI's "typing…" indicator to the customer.
  */
 export interface ChannelTransport {
   readonly provider: string;
@@ -41,6 +42,12 @@ export interface ChannelTransport {
     body: string,
   ): Promise<{ providerMessageId: string | null }>;
   delivered?(channel: Channel, conv: TransportConversation, message: Message): Promise<void> | void;
+  /**
+   * Optional: show (`on`) or clear the "typing…" indicator to the customer
+   * while the AI prepares a reply. Best effort: callers ignore failures, and
+   * re-send `on` every few seconds while the turn lasts.
+   */
+  typing?(channel: Channel, conv: TransportConversation, on: boolean): Promise<void> | void;
   disconnect?(channel: Channel): Promise<void>;
   reconnect?(channel: Channel): Promise<Channel>;
 }

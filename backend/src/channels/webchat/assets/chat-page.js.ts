@@ -14,6 +14,8 @@
  *   try/catch, with an in-memory fallback for blocked storage);
  * - sends with POST {api}/widget/:id/messages and renders the reply; the
  *   visitor token travels only in the X-Visitor-Token header (never in a URL);
+ * - `widget.typing {on}` shows a "…" bubble while the agent prepares a reply;
+ *   it goes when the reply arrives, on `on:false`, or after 30 s on its own;
  * - live replies: socket.io namespace /widget (client script served by the
  *   API at {api}/socket.io/socket.io.js), auth {channelId, visitorId,
  *   visitorToken}. Polling GET .../messages?after= every 4 s is the fallback
@@ -25,13 +27,18 @@ var T={en:{fail:"Couldn't send. Please try again.",slow:"Too many messages. Plea
 ar:{fail:"تعذّر الإرسال. حاول مرة أخرى.",slow:"رسائل كثيرة. انتظر قليلًا.",gone:"هذه المحادثة غير متاحة.",long:"الرسالة طويلة جدًا."}}[lang];
 function $(i){return document.getElementById(i)}
 var log=$("wc-log"),form=$("wc-form"),input=$("wc-input"),nameEl=$("wc-name"),status=$("wc-status"),sendBtn=$("wc-send"),closeBtn=$("wc-close");
-var KEY="aramw:"+ch,mem=null,seen={},last="",sock=null,timer=null,greeting="";
+var KEY="aramw:"+ch,mem=null,seen={},last="",sock=null,timer=null,greeting="",dots=null,dotsT=null;
 function load(){try{var v=JSON.parse(localStorage.getItem(KEY)||"null");if(v&&typeof v.visitorId==="string"&&typeof v.visitorToken==="string")return v}catch(e){}return mem}
 function save(v){mem=v;try{localStorage.setItem(KEY,JSON.stringify(v))}catch(e){}}
 function qs(o){var p=[];for(var k in o){if(o[k]!==undefined&&o[k]!==null&&o[k]!=="")p.push(encodeURIComponent(k)+"="+encodeURIComponent(o[k]))}return p.length?"?"+p.join("&"):""}
 function url(path,q){return API+"/widget/"+encodeURIComponent(ch)+path+qs(q||{})}
 function say(t){status.textContent=t||""}
-function add(m){if(!m||typeof m.id!=="string"||seen[m.id])return;seen[m.id]=1;
+function typing(d){var on=!!(d&&d.on===true);if(dotsT){clearTimeout(dotsT);dotsT=null}
+if(!on){if(dots&&dots.parentNode)dots.parentNode.removeChild(dots);return}
+if(!dots){dots=document.createElement("div");dots.className="wc-msg wc-them wc-typing";var q=document.createElement("p");q.setAttribute("aria-label",lang==="ar"?"يكتب…":"Typing…");
+for(var i=0;i<3;i++){var s=document.createElement("span");s.className="wc-dot";q.appendChild(s)}dots.appendChild(q)}
+log.appendChild(dots);log.scrollTop=log.scrollHeight;dotsT=setTimeout(function(){typing(null)},30000)}
+function add(m){if(!m||typeof m.id!=="string"||seen[m.id])return;seen[m.id]=1;if(m.from!=="visitor")typing(null);
 var row=document.createElement("div");row.className="wc-msg "+(m.from==="visitor"?"wc-me":"wc-them");
 var p=document.createElement("p");p.setAttribute("dir","auto");p.textContent=String(m.body==null?"":m.body);row.appendChild(p);
 log.appendChild(row);if(typeof m.at==="string"&&m.at>last)last=m.at;log.scrollTop=log.scrollHeight}
@@ -47,7 +54,7 @@ function connect(){var v=load();if(!v||sock)return;
 if(typeof window.io!=="function"){var sc=document.createElement("script");sc.src=API+"/socket.io/socket.io.js";
 sc.onload=function(){if(typeof window.io==="function")connect();else poll()};sc.onerror=poll;document.head.appendChild(sc);return}
 try{sock=window.io("/widget",{path:API+"/socket.io",auth:{channelId:ch,visitorId:v.visitorId,visitorToken:v.visitorToken}});
-sock.on("widget.message",add);
+sock.on("widget.message",add);sock.on("widget.typing",typing);
 sock.on("connect",function(){unpoll();history(last).catch(function(){})});
 sock.on("connect_error",poll);sock.on("disconnect",poll)}catch(e){poll()}}
 async function boot(){var r=await getJson(url("/config",{parent:parent}));

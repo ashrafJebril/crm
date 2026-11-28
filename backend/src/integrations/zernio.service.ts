@@ -3010,6 +3010,59 @@ export class ZernioService {
     return Boolean(ws?.lEndpointId && ws.lEndpointSecret);
   }
 
+  /** How often "typing…" is re-sent: Telegram shows it ~5 s, Messenger 20 s, WhatsApp up to 25 s. */
+  static readonly TYPING_REFRESH_MS = 8_000;
+  /** Never longer than a slow l turn (LAgentService.TIMEOUT_MS) plus a little. */
+  static readonly TYPING_MAX_MS = 75_000;
+
+  /**
+   * Shows the customer "typing…" on the conversation's own channel (WhatsApp,
+   * Instagram, Messenger, Telegram via Zernio; a no-op elsewhere) and keeps it
+   * up until the returned stop() is awaited. On WhatsApp it also marks their
+   * message read, as a person opening it would. Never throws, never waits.
+   */
+  private startTyping(workspaceId: string, conversationId: string): () => Promise<void> {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight: Promise<void> = Promise.resolve();
+    const startedAt = Date.now();
+    const tick = async (target: { accountId: string; zernioConvId: string } | null) => {
+      if (stopped) return;
+      try {
+        if (!target) {
+          const conv = await this.prisma.conversation.findFirst({
+            where: { id: conversationId, workspaceId },
+            include: { contact: true },
+          });
+          if (!conv || stopped) return;
+          target = await this.resolveZernioTarget(workspaceId, conv, conv.channel.toLowerCase());
+        }
+        if (stopped) return;
+        const call = this.client.sendTyping(target.zernioConvId, target.accountId).then(
+          () => undefined,
+          () => undefined,
+        );
+        inFlight = call;
+        await call;
+      } catch (err) {
+        this.log.debug?.(`typing indicator skipped for conversation ${conversationId}: ${err instanceof Error ? err.message : String(err)}`);
+        return; // not a Zernio thread, or Zernio refused: no retries
+      }
+      if (stopped || Date.now() - startedAt >= ZernioService.TYPING_MAX_MS) return;
+      timer = setTimeout(() => void tick(target), ZernioService.TYPING_REFRESH_MS);
+      timer.unref?.();
+    };
+    const first = tick(null);
+    return async () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      // Wait for the lookup and any typing call already sent (both bounded by
+      // the client's timeout and never throwing), so nothing lands after the reply.
+      await first;
+      await inFlight;
+    };
+  }
+
   /**
    * The URLs l fetches the customer's files from. Spaces media is a signed
    * Spaces URL (no redirect: l does not follow one); local-disk media the
@@ -3097,93 +3150,104 @@ export class ZernioService {
       // SP-20: the reply gate (emergency stop, conversation, excluded tag,
       // working hours). A gate failure means no reply (it logs once).
       if (this.replyGate && !(await this.replyGate.allows(workspaceId, { conversationId, contactId }, "l_auto_reply"))) return;
-      // With files, l gets the customer's own words (maybe none) and the files
-      // to read. If no file could be handed over, the placeholder goes as before.
-      const attached = await this.agentAttachments(workspaceId, files.media);
-      const result = await this.lAgent.ask(workspaceId, {
-        externalId: conversationId,
-        message: attached.length ? files.ownText : inbound,
-        ...(attached.length ? { attachments: attached.map((a) => a.attachment) } : {}),
-      });
-      if (!result) return;
-      const needsPerson = await this.recordMediaResults(workspaceId, conversationId, attached, result.media);
+      // "typing…" for the customer while the agent thinks (and reads any files),
+      // until the reply is out or the turn ends. Best-effort, never blocks it.
+      const stopTyping = this.startTyping(workspaceId, conversationId);
+      try {
+        // With files, l gets the customer's own words (maybe none) and the files
+        // to read. If no file could be handed over, the placeholder goes as before.
+        const attached = await this.agentAttachments(workspaceId, files.media);
+        const result = await this.lAgent.ask(workspaceId, {
+          externalId: conversationId,
+          message: attached.length ? files.ownText : inbound,
+          ...(attached.length ? { attachments: attached.map((a) => a.attachment) } : {}),
+        });
+        if (!result) return;
+        const needsPerson = await this.recordMediaResults(workspaceId, conversationId, attached, result.media);
 
-      // SP-17 (ruling 2): our own media URL is sent only while it is still an
-      // approved agent photo of this workspace; a photo hidden after the
-      // agent's list_photos call (or never approved, or another workspace's)
-      // is dropped and the text goes alone. Other URLs are sent as before.
-      let image: { url: string; type: "image" } | undefined = result.imageUrl
-        ? { url: result.imageUrl, type: "image" }
-        : undefined;
-      if (image) {
-        try {
-          const { decision, mediaId } = await agentImageDecision(this.prisma, workspaceId, image.url);
-          if (decision === "drop") {
+        // SP-17 (ruling 2): our own media URL is sent only while it is still an
+        // approved agent photo of this workspace; a photo hidden after the
+        // agent's list_photos call (or never approved, or another workspace's)
+        // is dropped and the text goes alone. Other URLs are sent as before.
+        let image: { url: string; type: "image" } | undefined = result.imageUrl
+          ? { url: result.imageUrl, type: "image" }
+          : undefined;
+        if (image) {
+          try {
+            const { decision, mediaId } = await agentImageDecision(this.prisma, workspaceId, image.url);
+            if (decision === "drop") {
+              this.log.warn(
+                `agent image dropped: not approved (media ${mediaId ?? "unknown"}, conversation ${conversationId})`,
+              );
+              image = undefined;
+            }
+          } catch (err) {
+            // Fail closed on the image, never on the answer.
             this.log.warn(
-              `agent image dropped: not approved (media ${mediaId ?? "unknown"}, conversation ${conversationId})`,
+              `agent image dropped: approval check failed for conversation ${conversationId}`,
+              err instanceof Error ? err.stack : String(err),
             );
             image = undefined;
           }
+        }
+
+        // sendInDbConversation both delivers the reply and stores the single
+        // Message row (with real delivery metadata) plus the conversation
+        // preview update — tagged "ai" so the thread still reads as the
+        // agent's own turn instead of a staff reply.
+        // Stop "typing…" before the reply goes out, and let a typing call still
+        // in flight land first — one arriving after the reply would show the
+        // customer "typing…" again for up to 25 s under the answer.
+        await stopTyping();
+        let sent: { messageId?: string | null } | undefined;
+        try {
+          sent = await this.sendInDbConversation(
+            workspaceId,
+            conversationId,
+            result.answer,
+            undefined,
+            undefined,
+            "ai",
+            image,
+          );
         } catch (err) {
-          // Fail closed on the image, never on the answer.
+          // l validates the image URL before it ever reaches us, but the
+          // channel itself can still reject it (hotlink-blocking CDN, expired
+          // signed URL, a size/format l allows but the channel doesn't). A
+          // bad image should only cost the image — never the text answer the
+          // agent already produced — so retry once without the attachment.
+          if (!image) throw err;
           this.log.warn(
-            `agent image dropped: approval check failed for conversation ${conversationId}`,
+            `l auto-reply image failed to send for conversation ${conversationId}, retrying text-only`,
             err instanceof Error ? err.stack : String(err),
           );
-          image = undefined;
+          sent = await this.sendInDbConversation(
+            workspaceId,
+            conversationId,
+            result.answer,
+            undefined,
+            undefined,
+            "ai",
+            undefined,
+          );
         }
-      }
-
-      // sendInDbConversation both delivers the reply and stores the single
-      // Message row (with real delivery metadata) plus the conversation
-      // preview update — tagged "ai" so the thread still reads as the
-      // agent's own turn instead of a staff reply.
-      let sent: { messageId?: string | null } | undefined;
-      try {
-        sent = await this.sendInDbConversation(
-          workspaceId,
-          conversationId,
-          result.answer,
-          undefined,
-          undefined,
-          "ai",
-          image,
-        );
-      } catch (err) {
-        // l validates the image URL before it ever reaches us, but the
-        // channel itself can still reject it (hotlink-blocking CDN, expired
-        // signed URL, a size/format l allows but the channel doesn't). A
-        // bad image should only cost the image — never the text answer the
-        // agent already produced — so retry once without the attachment.
-        if (!image) throw err;
-        this.log.warn(
-          `l auto-reply image failed to send for conversation ${conversationId}, retrying text-only`,
-          err instanceof Error ? err.stack : String(err),
-        );
-        sent = await this.sendInDbConversation(
-          workspaceId,
-          conversationId,
-          result.answer,
-          undefined,
-          undefined,
-          "ai",
-          undefined,
-        );
-      }
-      // SP-28: meter the delivered AI reply once, by its stored Message row
-      // (the retry above replaces a failed send, it never adds a second row).
-      if (sent?.messageId) {
-        await this.usage?.record(workspaceId, { meter: "ai_reply", sourceKind: "message", sourceId: sent.messageId });
-      }
-      // A video, or a file the agent could not read: the reply told the
-      // customer the team will check it, so hand the thread to a person and
-      // stop auto-replies (same as the agent's own escalation).
-      if (needsPerson) {
-        await this.prisma.conversation.update({
-          where: { id: conversationId },
-          data: { escalated: true, aiPausedAt: new Date() },
-        });
-        this.realtime.emitToWorkspace(workspaceId, "inbox.activity", { conversationId, escalated: true });
+        // SP-28: meter the delivered AI reply once, by its stored Message row
+        // (the retry above replaces a failed send, it never adds a second row).
+        if (sent?.messageId) {
+          await this.usage?.record(workspaceId, { meter: "ai_reply", sourceKind: "message", sourceId: sent.messageId });
+        }
+        // A video, or a file the agent could not read: the reply told the
+        // customer the team will check it, so hand the thread to a person and
+        // stop auto-replies (same as the agent's own escalation).
+        if (needsPerson) {
+          await this.prisma.conversation.update({
+            where: { id: conversationId },
+            data: { escalated: true, aiPausedAt: new Date() },
+          });
+          this.realtime.emitToWorkspace(workspaceId, "inbox.activity", { conversationId, escalated: true });
+        }
+      } finally {
+        void stopTyping();
       }
     })().catch((err) => {
       this.log.error(

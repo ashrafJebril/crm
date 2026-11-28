@@ -76,6 +76,7 @@ export class TelegramService implements OnModuleInit {
     this.transports.register({
       provider: "telegram",
       sendText: (channel, conv, body) => this.sendText(channel, conv, body),
+      typing: (channel, conv, on) => this.typing(channel, conv, on),
       disconnect: (channel) => this.teardown(channel),
       reconnect: (channel) => this.reconnect(channel),
     });
@@ -260,6 +261,17 @@ export class TelegramService implements OnModuleInit {
       this.log.warn(`telegram send on channel ${channel.id} failed: ${reason}`);
       throw channelError("channels.telegram_send_failed", { reason });
     }
+  }
+
+  /** "typing…" while the AI thinks. Telegram has no "stop": it clears on its
+   *  own after ~5 s or when the reply arrives, so `off` is a no-op. */
+  private async typing(channel: Channel, conv: TransportConversation, on: boolean): Promise<void> {
+    if (!on) return;
+    const chatId = conv.contact?.externalId ?? null;
+    if (!chatId) return;
+    const { botToken } = await credentialsFor(this.prisma, channel);
+    if (!botToken) return;
+    await this.client.sendChatAction(botToken, chatId, "typing");
   }
 
   /** Best-effort deleteWebhook on a soft disconnect. Never throws. */

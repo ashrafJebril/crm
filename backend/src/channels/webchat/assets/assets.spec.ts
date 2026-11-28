@@ -42,8 +42,17 @@ class El {
   getAttribute(k: string) {
     return this.attrs[k] ?? null;
   }
+  parentNode: El | null = null;
   appendChild(c: El) {
+    // Like the DOM: appending a child already in place moves it to the end.
+    c.parentNode?.removeChild(c);
     this.children.push(c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c: El) {
+    this.children = this.children.filter((x) => x !== c);
+    c.parentNode = null;
     return c;
   }
   replaceChild(n: El, o: El) {
@@ -128,7 +137,7 @@ describe("widget.js loader", () => {
   });
 });
 
-function pageEnv(opts: { storage: "ok" | "blocked"; config?: any; posts?: any[]; stored?: any }) {
+function pageEnv(opts: { storage: "ok" | "blocked"; config?: any; posts?: any[]; stored?: any; io?: (...a: unknown[]) => unknown }) {
   const ids = ["wc-log", "wc-form", "wc-input", "wc-name", "wc-status", "wc-send", "wc-close"];
   const els: Record<string, El> = Object.fromEntries(ids.map((i) => [i, new El(i)]));
   els["wc-name"].hidden = true;
@@ -165,6 +174,7 @@ function pageEnv(opts: { storage: "ok" | "blocked"; config?: any; posts?: any[];
     return { ok: status < 400, status, json: async () => json };
   });
   const intervals: unknown[] = [];
+  const timeouts: { fn: () => void; ms: number }[] = [];
   const docEl = { style: { setProperty: jest.fn() } };
   const sandbox: any = {
     document: { body, head, documentElement: docEl, getElementById: (i: string) => els[i], createElement: (t: string) => new El(t) },
@@ -172,17 +182,22 @@ function pageEnv(opts: { storage: "ok" | "blocked"; config?: any; posts?: any[];
     fetch,
     setInterval: (fn: unknown) => (intervals.push(fn), intervals.length),
     clearInterval: () => {},
+    setTimeout: (fn: () => void, ms: number) => (timeouts.push({ fn, ms }), timeouts.length),
+    clearTimeout: (id: number) => {
+      if (timeouts[id - 1]) timeouts[id - 1].fn = () => undefined;
+    },
     JSON,
     Object,
     Array,
     String,
     encodeURIComponent,
   };
+  if (opts.io) sandbox.io = opts.io;
   sandbox.window = sandbox;
   sandbox.parent = sandbox;
   vm.runInNewContext(CHAT_PAGE_JS, sandbox);
   const flush = () => new Promise((r) => setTimeout(r, 0));
-  return { els, head, calls, store, flush, intervals, docEl };
+  return { els, head, calls, store, flush, intervals, timeouts, docEl };
 }
 
 describe("fix round 1: brand and token transport", () => {
@@ -274,5 +289,48 @@ describe("chat-page.js client", () => {
     await gone.flush();
     expect(gone.els["wc-status"].textContent).toBe("This chat is not available.");
     expect(gone.els["wc-input"].disabled).toBe(true);
+  });
+});
+
+describe("chat-page.js: the agent's typing bubble", () => {
+  const visitor = { visitorId: "V".repeat(22), visitorToken: "T".repeat(43) };
+  function live() {
+    const on: Record<string, (d: any) => void> = {};
+    const env = pageEnv({
+      storage: "ok",
+      stored: visitor,
+      config: { displayName: "Shop", greeting: "", askName: false, color: "#0f766e" },
+      io: () => ({ on: (ev: string, fn: (d: any) => void) => (on[ev] = fn) }),
+    });
+    const bubbles = () => env.els["wc-log"].children.filter((r) => r.className.includes("wc-typing"));
+    return { env, on, bubbles };
+  }
+
+  it("shows one bubble while the agent types and removes it when the reply arrives", async () => {
+    const { env, on, bubbles } = live();
+    await env.flush();
+    on["widget.typing"]({ on: true });
+    on["widget.typing"]({ on: true }); // a refresh never adds a second bubble
+    expect(bubbles()).toHaveLength(1);
+    expect(bubbles()[0].children[0].attrs["aria-label"]).toBe("Typing…");
+    on["widget.message"]({ id: "r1", from: "ai", body: "Hi!", at: "2026-11-29T10:00:00.000Z" });
+    expect(bubbles()).toHaveLength(0);
+    expect(env.els["wc-log"].children.map((r) => r.children[0].textContent)).toEqual(["Hi!"]);
+  });
+
+  it("clears on {on:false}, on its own after 30 s, and ignores junk", async () => {
+    const { env, on, bubbles } = live();
+    await env.flush();
+    on["widget.typing"]({ on: true });
+    on["widget.typing"]({ on: false });
+    expect(bubbles()).toHaveLength(0);
+    on["widget.typing"]({ on: true });
+    const t = env.timeouts[env.timeouts.length - 1];
+    expect(t.ms).toBe(30000);
+    t.fn();
+    expect(bubbles()).toHaveLength(0);
+    on["widget.typing"]("yes");
+    on["widget.typing"](null);
+    expect(bubbles()).toHaveLength(0);
   });
 });
