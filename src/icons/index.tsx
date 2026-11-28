@@ -139,7 +139,22 @@ export const IconBolt = (p: IconProps) => <I {...p}><path d="M13 2L4 14h7l-1 8 9
 export const IconBook = (p: IconProps) => (
   <I {...p}><path d="M4 4v16a2 2 0 0 0 2 2h14V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2z" /><path d="M8 4v18" /></I>
 );
-export const IconPlay = (p: IconProps) => <I {...p}><path d="M6 4l14 8-14 8z" /></I>;
+export const IconHeart = (p: IconProps) => (
+  <I {...p}><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" /></I>
+);
+export const IconShare = (p: IconProps) => <I {...p}><path d="M14 5l6 6-6 6M20 11H9a5 5 0 0 0-5 5v3" /></I>;
+export const IconComment = (p: IconProps) => <I {...p}><path d="M5 5h14v11H10l-5 4z" /></I>;
+export const IconEye = (p: IconProps) => (
+  <I {...p}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></I>
+);
+export const IconGrid = (p: IconProps) => (
+  <I {...p}>
+    <rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" />
+    <rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" />
+  </I>
+);
+export const IconList = (p: IconProps) => <I {...p}><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></I>;
+export const IconPlay =(p: IconProps) => <I {...p}><path d="M6 4l14 8-14 8z" /></I>;
 export const IconPause = (p: IconProps) => (
   <I {...p}><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></I>
 );

@@ -29,3 +29,7 @@ build_stdout.txt
 
 # Design review artifacts (Lavish)
 .lavish/
+
+# Agent worktrees and browser-verification captures
+.claude/worktrees/
+.playwright-mcp/

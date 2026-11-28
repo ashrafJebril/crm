@@ -9,6 +9,7 @@ import {
 import type { Viewer } from "../permissions/visibility";
 import { resolveTemplateHeader, type TemplateHeaderInput } from "./template-header";
 import { normalizeReaction } from "./message-reaction";
+import { postMedia } from "./post-media";
 import { randomBytes } from "crypto";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import { PaymentLockService } from "../billing/payment-lock.service";
@@ -638,8 +639,8 @@ export class ZernioService {
         id: post._id ?? post.id ?? "",
         platform: p ?? post.platform ?? "",
         body: post.content ?? post.caption ?? post.text ?? "",
-        mediaUrl:
-          post.thumbnailUrl ?? post.mediaItems?.[0]?.url ?? post.mediaUrls?.[0] ?? null,
+        // mediaUrl (small), fullMediaUrl (large), isVideo, mediaCount.
+        ...postMedia(post),
         attachmentTitle: post.mediaType ?? post.title ?? null,
         createdAt: post.publishedAt ?? post.scheduledFor ?? post.createdAt ?? null,
         likes: post.analytics?.likes ?? post.likeCount ?? 0,
