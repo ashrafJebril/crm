@@ -164,7 +164,12 @@ export function TryAgentPanel({ tx, canUse }: { tx: Tx; canUse: boolean }) {
       setEngine(q.data.engine);
     }
   }, [q.data]);
-  useEffect(() => bottom.current?.scrollIntoView?.({ block: "end" }), [turns.length]);
+  // A block body on purpose: Chrome's scrollIntoView now returns a Promise, and
+  // an effect that returns one hands React a "cleanup" it then calls, which
+  // crashed this screen ("n is not a function").
+  useEffect(() => {
+    void bottom.current?.scrollIntoView?.({ block: "end" });
+  }, [turns.length]);
 
   if (!canUse) {
     return <div className="muted" style={{ fontSize: 13 }}>{tx("Only owners and admins can try the agent.", "يمكن للمالكين والمسؤولين فقط تجربة الوكيل.")}</div>;
