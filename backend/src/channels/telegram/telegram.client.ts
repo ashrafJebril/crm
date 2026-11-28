@@ -92,6 +92,11 @@ export class TelegramClient {
     return this.call<{ message_id: number }>(token, "sendMessage", { chat_id: chatId, text });
   }
 
+  /** "Bot is typing…" for ~5 s, or until the bot's next message. */
+  async sendChatAction(token: string, chatId: string, action: "typing"): Promise<void> {
+    await this.call<boolean>(token, "sendChatAction", { chat_id: chatId, action });
+  }
+
   getFile(token: string, fileId: string): Promise<TelegramFile> {
     return this.call<TelegramFile>(token, "getFile", { file_id: fileId });
   }

@@ -39,6 +39,8 @@ export const MAX_VISITOR_NAME = 80;
 export const DEFAULT_VISITOR_NAME = { en: "Website visitor", ar: "زائر الموقع" } as const;
 /** The live event a visitor's sockets receive. */
 export const WIDGET_MESSAGE_EVENT = "widget.message";
+/** `{ on: boolean }`: the agent is (or is no longer) typing a reply. */
+export const WIDGET_TYPING_EVENT = "widget.typing";
 const HISTORY_LIMIT = 200;
 
 /** The only channel fields a public widget response carries. */
@@ -128,6 +130,7 @@ export class WebchatService implements OnModuleInit {
       provider: "native",
       sendText: (channel, conv) => this.sendText(channel, conv),
       delivered: (channel, conv, message) => this.delivered(channel, conv, message),
+      typing: (channel, conv, on) => this.typing(channel, conv, on),
       reconnect: (channel) => this.reconnect(channel),
     });
   }
@@ -292,6 +295,11 @@ export class WebchatService implements OnModuleInit {
   private async sendText(channel: Channel, conv: TransportConversation): Promise<{ providerMessageId: string }> {
     this.visitorOf(channel, conv);
     return { providerMessageId: `wc:${channel.id}:${randomUUID()}` };
+  }
+
+  private typing(channel: Channel, conv: TransportConversation, on: boolean): void {
+    const visitorId = this.visitorOf(channel, conv);
+    this.realtime.emitToWidgetVisitor(channel.id, visitorId, WIDGET_TYPING_EVENT, { on });
   }
 
   private delivered(channel: Channel, conv: TransportConversation, message: Message): void {

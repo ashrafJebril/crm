@@ -43,6 +43,11 @@ body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic"
 .wc-log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
 .wc-msg{display:flex}.wc-msg p{margin:0;max-width:80%;padding:8px 12px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wc-them{justify-content:flex-start}.wc-them p{background:#eef0f3;border-end-start-radius:4px}
+.wc-typing p{display:flex;gap:4px;align-items:center;padding:12px 14px}
+.wc-dot{width:6px;height:6px;border-radius:50%;background:#98a2b3;animation:wc-blink 1.2s infinite ease-in-out}
+.wc-dot:nth-child(2){animation-delay:.2s}.wc-dot:nth-child(3){animation-delay:.4s}
+@keyframes wc-blink{0%,80%,100%{opacity:.3}40%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.wc-dot{animation:none;opacity:.6}}
 .wc-me{justify-content:flex-end}.wc-me p{background:var(--wc);color:#fff;border-end-end-radius:4px}
 .wc-status{margin:0;padding:0 16px;min-height:1.2em;font-size:13px;color:#b42318}
 .wc-form{display:flex;flex-direction:column;gap:8px;padding:12px 16px 16px;border-top:1px solid #e5e7eb}
