@@ -1918,6 +1918,8 @@ export interface AgentSettings {
   schedule: import("@/screens/calendar/schedule").WeeklySchedule | null;
   excludedTags: { id: string; name: string }[];
   droppedTagIds: string[];
+  /** "AI answers every conversation": new conversations start with the AI on. */
+  answerAll: boolean;
   stopped: { at: string; reason: string | null; by: { id: string; name: string } | null } | null;
   timezone: string;
   publishState: AgentPublishState;

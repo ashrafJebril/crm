@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import { Injectable, Optional } from "@nestjs/common";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import type { Channel } from "@prisma/client";
@@ -167,6 +168,7 @@ export class InboundSinkService {
     if (!conv) {
       conv = await db.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(db, workspaceId),
           workspaceId,
           contactId: contact.id,
           channelId: channel.id,

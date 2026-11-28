@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import {
   BadRequestException,
   HttpException,
@@ -1972,6 +1973,7 @@ export class ZernioService {
         if (!conv) {
           conv = await this.prisma.conversation.create({
             data: {
+              aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
               workspaceId,
               contactId: contact.id,
               channelId: ch.id,
@@ -2700,6 +2702,7 @@ export class ZernioService {
     if (!conv) {
       conv = await this.prisma.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
           workspaceId,
           contactId: contact.id,
           channelId,

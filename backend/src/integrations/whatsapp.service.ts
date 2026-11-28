@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import {
   BadRequestException,
   ConflictException,
@@ -1525,6 +1526,7 @@ export class WhatsAppService {
     if (!conv) {
       conv = await this.prisma.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
           workspaceId,
           contactId: contact.id,
           channelId: channel.id,
@@ -1619,6 +1621,7 @@ export class WhatsAppService {
     if (!conv) {
       conv = await this.prisma.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
           workspaceId,
           contactId: contact.id,
           channelId: channel.id,

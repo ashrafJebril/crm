@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
@@ -259,6 +260,7 @@ export class MetaWebhooksService {
     if (!conv) {
       conv = await this.prisma.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(this.prisma, input.workspaceId),
           workspaceId: input.workspaceId,
           contactId: input.contactId,
           unread: 1,
