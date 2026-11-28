@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import { Prisma } from "@prisma/client";
 import {
@@ -200,6 +201,7 @@ export class ConversationsService {
   async create(workspaceId: string, dto: CreateConversationDto) {
     const conv = await this.prisma.conversation.create({
       data: {
+        aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
         ...dto,
         workspaceId,
         unread: 0,

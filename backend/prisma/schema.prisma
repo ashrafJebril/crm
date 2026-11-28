@@ -2007,6 +2007,8 @@ model AgentSettings {
   schedule       Json?
   /// Tag ids (SP-16 catalog)
   excludedTagIds String[]  @default([])
+  /// "AI answers every conversation": new conversations start with the AI on (no Inbox switch needed)
+  answerAll      Boolean   @default(false)
   /// the emergency stop for every platform (ruling 3)
   stoppedAt      DateTime?
   stoppedReason  String?

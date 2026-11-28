@@ -3,6 +3,7 @@ import { makeFakePrisma } from "../channels/test-prisma";
 import { LAgentSetupService } from "../integrations/l-agent-setup.service";
 import { AgentSettingsService } from "./agent-settings.service";
 import { invalidateAgentGate } from "./agent-reply-gate";
+import { aiOnForNewConversation } from "./answer-all";
 
 const WS = "ws1";
 const SCHEDULE = { sun: [{ from: "09:00", to: "17:00" }], mon: [{ from: "09:00", to: "17:00" }] };
@@ -94,6 +95,7 @@ describe("AgentSettingsService", () => {
       schedule: null,
       excludedTags: [],
       droppedTagIds: [],
+      answerAll: false,
       stopped: null,
       timezone: "Asia/Riyadh",
       publishState: "none",
@@ -103,6 +105,36 @@ describe("AgentSettingsService", () => {
     expect(prisma.db.agentSettings).toHaveLength(1);
     await svc.get(WS);
     expect(prisma.db.agentSettings).toHaveLength(1);
+  });
+
+  it("answer every conversation: switches the AI on in current threads and for new ones, without republishing", async () => {
+    const { svc, prisma, l } = world();
+    prisma.db.conversation.push(
+      { id: "c-off", workspaceId: WS, aiEnabled: false, escalated: false, aiPausedAt: null },
+      { id: "c-paused", workspaceId: WS, aiEnabled: false, escalated: false, aiPausedAt: new Date() },
+      { id: "c-escalated", workspaceId: WS, aiEnabled: false, escalated: true, aiPausedAt: new Date() },
+      { id: "c-other-ws", workspaceId: "ws2", aiEnabled: false, escalated: false, aiPausedAt: null },
+    );
+    const before = await svc.get(WS);
+    expect(await aiOnForNewConversation(prisma, WS)).toBe(false);
+
+    const after = await svc.update(WS, { answerAll: true, version: before.version });
+    await svc.whenPublished(WS);
+
+    expect(after.answerAll).toBe(true);
+    const on = (id: string) => prisma.db.conversation.find((c: { id: string }) => c.id === id).aiEnabled;
+    expect([on("c-off"), on("c-paused"), on("c-escalated"), on("c-other-ws")]).toEqual([true, true, false, false]);
+    // A paused thread stays paused: a person is talking there.
+    expect(prisma.db.conversation.find((c: { id: string }) => c.id === "c-paused").aiPausedAt).toBeInstanceOf(Date);
+    expect(await aiOnForNewConversation(prisma, WS)).toBe(true);
+    expect(l.state.puts).toBe(0);
+    expect(after.publishState).not.toBe("pending");
+
+    // Off again: new threads start off; current ones keep their own switch.
+    const off = await svc.update(WS, { answerAll: false, version: after.version });
+    expect(off.answerAll).toBe(false);
+    expect(await aiOnForNewConversation(prisma, WS)).toBe(false);
+    expect(on("c-off")).toBe(true);
   });
 
   it("settings validation", async () => {

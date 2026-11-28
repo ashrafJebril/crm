@@ -8,6 +8,7 @@ import { Type } from "class-transformer";
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsObject,
@@ -44,6 +45,8 @@ export class PatchAgentSettingsDto {
   @IsOptional() @ValidateNested() @Type(() => AgentIdentityDto) identity?: AgentIdentityDto;
   @IsOptional() @ValidateNested() @Type(() => AgentHoursDto) hours?: AgentHoursDto;
   @IsOptional() @ValidateNested() @Type(() => AgentAudienceDto) audience?: AgentAudienceDto;
+  /** "AI answers every conversation". Turning it on also switches the AI on in every open, non-escalated conversation. */
+  @IsOptional() @IsBoolean() answerAll?: boolean;
   @Type(() => Number) @IsInt() @Min(0) version!: number;
 }
 
@@ -56,6 +59,8 @@ export interface AgentSettingsDto {
   hoursMode: HoursMode;
   schedule: WeeklySchedule | null;
   excludedTags: { id: string; name: string }[];
+  /** "AI answers every conversation": new conversations start with the AI on. */
+  answerAll: boolean;
   /** Ids of excluded tags deleted from the catalog, dropped by this read. */
   droppedTagIds: string[];
   stopped: { at: string; reason: string | null; by: { id: string; name: string } | null } | null;

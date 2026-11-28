@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import {
   BadRequestException,
   HttpException,
@@ -484,6 +485,7 @@ export class InstagramService {
       if (!dbConv) {
         dbConv = await this.prisma.conversation.create({
           data: {
+            aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
             workspaceId,
             contactId: contact.id,
             unread: 0,

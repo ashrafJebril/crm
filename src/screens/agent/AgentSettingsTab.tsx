@@ -52,6 +52,7 @@ export function AgentSettingsTab({ tx, lang, canEdit }: { tx: Tx; lang: Lang; ca
           </div>
         </div>
       )}
+      <AnswerAllCard s={s} tx={tx} canEdit={canEdit} save={save} />
       <IdentityCard s={s} tx={tx} canEdit={canEdit} save={save} />
       <HoursCard s={s} tx={tx} lang={lang} canEdit={canEdit} save={save} />
       <AudienceCard s={s} tx={tx} canEdit={canEdit} save={save} />
@@ -62,6 +63,62 @@ export function AgentSettingsTab({ tx, lang, canEdit }: { tx: Tx; lang: Lang; ca
 }
 
 type SaveFn = (p: Omit<AgentSettingsPatch, "version">) => Promise<AgentSettings | null>;
+
+/**
+ * "AI answers every conversation": no Inbox switch needed per thread. On, it
+ * also switches the AI on in every current conversation that isn't handed to
+ * a person; off, new conversations start off and current ones keep theirs.
+ */
+function AnswerAllCard({ s, tx, canEdit, save }: { s: AgentSettings; tx: Tx; canEdit: boolean; save: SaveFn }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle(next: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await save({ answerAll: next });
+    } catch (e) {
+      setError(agentErrorText(e, tx));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsCard
+      title={tx("Answer every conversation", "الرد على كل المحادثات")}
+      description={tx(
+        "The AI replies in every conversation on every channel, without switching it on in the Inbox for each one. When someone from your team replies, the AI stops in that conversation. You can still turn it off for a single conversation.",
+        "الذكاء الاصطناعي بيرد بكل المحادثات على كل القنوات، بدون ما تشغّله من صندوق الوارد لكل محادثة. لما حدا من فريقك يرد، الذكاء الاصطناعي بيوقف بهديك المحادثة. وبتقدر تطفيه لمحادثة وحدة.",
+      )}
+    >
+      <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: canEdit && !busy ? "pointer" : "default" }}>
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={s.answerAll}
+          checked={s.answerAll}
+          disabled={!canEdit || busy}
+          onChange={(e) => void toggle(e.target.checked)}
+          style={{ width: 18, height: 18, accentColor: "var(--accent)" }}
+        />
+        <span style={{ fontSize: 13, fontWeight: 500 }}>
+          {s.answerAll ? tx("On: the AI answers every conversation", "شغّال: الذكاء الاصطناعي بيرد على كل المحادثات") : tx("Off: switch the AI on per conversation in the Inbox", "مطفي: شغّل الذكاء الاصطناعي لكل محادثة من صندوق الوارد")}
+        </span>
+      </label>
+      {!s.answerAll && canEdit && (
+        <div className="muted" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.6 }}>
+          {tx(
+            "Turning it on also switches the AI on in your current conversations, except ones handed to your team.",
+            "تشغيله بيشغّل الذكاء الاصطناعي كمان بمحادثاتك الحالية، إلا اللي انحوّلت لفريقك.",
+          )}
+        </div>
+      )}
+      <ErrorRow message={error} />
+    </SettingsCard>
+  );
+}
 
 function IdentityCard({ s, tx, canEdit, save }: { s: AgentSettings; tx: Tx; canEdit: boolean; save: SaveFn }) {
   const [nameEn, setNameEn] = useState(s.nameEn ?? "");

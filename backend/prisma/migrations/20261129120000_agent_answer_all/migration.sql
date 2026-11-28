@@ -1,0 +1,1 @@
+ALTER TABLE "AgentSettings" ADD COLUMN "answerAll" BOOLEAN NOT NULL DEFAULT false;
