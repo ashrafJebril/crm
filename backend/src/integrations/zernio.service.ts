@@ -18,7 +18,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
 import { MediaService } from "../media/media.service";
 import { agentImageDecision } from "../media/agent-photo";
-import { ZernioClient, ZernioAccount, ZernioAnalyticsRow, ZernioAudioTrack } from "./zernio.client";
+import { ZernioClient, ZernioAccount, ZernioAnalyticsRow, ZernioAudioTrack, ZernioPost } from "./zernio.client";
 import {
   assertInstagramOptions,
   instagramPlatformData,
@@ -637,6 +637,9 @@ export class ZernioService {
       })
       .map((post) => ({
         id: post._id ?? post.id ?? "",
+        // The platform's own post id, which is what comments are keyed by
+        // (see listPostComments). Null for a post not yet published.
+        nativeId: nativePostId(post, p),
         platform: p ?? post.platform ?? "",
         body: post.content ?? post.caption ?? post.text ?? "",
         // mediaUrl (small), fullMediaUrl (large), isVideo, mediaCount.
@@ -685,34 +688,68 @@ export class ZernioService {
       (p) => (p.commentCount ?? 0) > 0 && (p.id ?? p._id) && p.accountId,
     );
     const rows = await Promise.all(
-      withComments.map(async (post) => {
-        const postId = (post.id ?? post._id)!;
-        const accountId = post.accountId!;
-        try {
-          const comments = await this.client.getPostComments(postId, accountId);
-          return comments
-            .filter((c) => !!c.id)
-            .map((c) => ({
-              id: c.id!,
-              postId,
-              platform: post.platform ?? c.platform ?? null,
-              author: c.from?.name ?? c.from?.username ?? "User",
-              // The handle was guessed from the display name, which only
-              // works while the two match. Instagram gives us the real one.
-              authorUsername: c.from?.username ?? null,
-              authorAvatar: c.from?.picture ?? null,
-              body: c.message ?? "",
-              likes: c.likeCount ?? 0,
-              at: c.createdTime ?? null,
-              accountId,
-            }));
-        } catch (e) {
-          this.log.warn(`Zernio getPostComments failed for post ${postId}: ${(e as Error).message}`);
-          return [];
-        }
-      }),
+      withComments.map((post) =>
+        this.commentRows((post.id ?? post._id)!, post.accountId!, post.platform ?? null),
+      ),
     );
     return rows.flat();
+  }
+
+  /**
+   * The comments of ONE post, for the Social screen's detail panel.
+   *
+   * The panel used to call `listComments` for the whole platform and show
+   * the result as it came, so every post displayed every comment on the page
+   * (reported 2026-11-28: the same three comments under each of 15 posts).
+   *
+   * `nativePostId` is the platform's own post id, which `listPosts` hands the
+   * frontend as `nativeId` — the comments endpoint does not know Zernio's
+   * `_id` (measured 2026-11-28 over six profiles: `GET /inbox/comments` rows
+   * are keyed by `platforms[].platformPostId`, never by `_id`).
+   *
+   * The account is the workspace's own, looked up here and never taken from
+   * the request, so the read always goes through this tenant's connection.
+   */
+  async listPostComments(workspaceId: string, platform: string, nativePostId: string) {
+    const profileId = await this.getProfileId(workspaceId);
+    if (!profileId) return [];
+    const p = platform.toLowerCase();
+    const accountId = await this.accountIdFor(workspaceId, p);
+    if (accountId) return this.commentRows(nativePostId, accountId, p);
+    // No mirrored channel (a connection older than SP-19): find the post's
+    // account in the workspace's own comment feed instead.
+    const post = (await this.client.listComments(profileId, p)).find(
+      (row) => (row.id ?? row._id) === nativePostId && row.accountId,
+    );
+    return post ? this.commentRows(nativePostId, post.accountId!, post.platform ?? p) : [];
+  }
+
+  /** One post's real comments, in the shape the Social screen reads. A post
+   *  whose comments cannot be fetched yields none rather than failing the
+   *  rest. */
+  private async commentRows(postId: string, accountId: string, platform: string | null) {
+    try {
+      const comments = await this.client.getPostComments(postId, accountId);
+      return comments
+        .filter((c) => !!c.id)
+        .map((c) => ({
+          id: c.id!,
+          postId,
+          platform: platform ?? c.platform ?? null,
+          author: c.from?.name ?? c.from?.username ?? "User",
+          // The handle was guessed from the display name, which only
+          // works while the two match. Instagram gives us the real one.
+          authorUsername: c.from?.username ?? null,
+          authorAvatar: c.from?.picture ?? null,
+          body: c.message ?? "",
+          likes: c.likeCount ?? 0,
+          at: c.createdTime ?? null,
+          accountId,
+        }));
+    } catch (e) {
+      this.log.warn(`Zernio getPostComments failed for post ${postId}: ${(e as Error).message}`);
+      return [];
+    }
   }
 
   /** Guard: an accountId sent by the client must be one of this workspace's
@@ -3163,6 +3200,19 @@ export function mediaKind(mimeType: string): LAttachment["kind"] {
   if (mimeType.startsWith("audio/")) return "audio";
   if (mimeType.startsWith("video/")) return "video";
   return "file";
+}
+
+/** A feed post's id on the platform itself: the entry for `platform` when
+ *  the post went to several, otherwise the first one that has an id. */
+export function nativePostId(post: ZernioPost, platform?: string): string | null {
+  const entries = (Array.isArray(post.platforms) ? post.platforms : []).filter(
+    (pl): pl is { platform?: string; accountId?: string; platformPostId?: string } =>
+      typeof pl !== "string" && !!pl.platformPostId,
+  );
+  const own = platform
+    ? entries.find((pl) => pl.platform?.toLowerCase() === platform)
+    : undefined;
+  return (own ?? entries[0])?.platformPostId ?? null;
 }
 
 /** "now" / "5m" / "3h" / "26d" — matches the strings the Inbox list renders. */

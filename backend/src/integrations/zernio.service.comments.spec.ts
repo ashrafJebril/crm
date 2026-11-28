@@ -1,6 +1,6 @@
 import { AiBridgeService } from "./ai-bridge.service";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
-import { ZernioService } from "./zernio.service";
+import { ZernioService, nativePostId } from "./zernio.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
 import { MediaService } from "../media/media.service";
@@ -247,6 +247,94 @@ describe("ZernioService listComments (genuine per-post comment shape)", () => {
     ]);
     const rows = await svc.listComments("ws1");
     expect(rows[0].author).toBe("handle_only");
+  });
+});
+
+/**
+ * One post's comments (2026-11-28): the Social detail panel asked for the
+ * whole platform's comments and showed them under whichever post was open,
+ * so every post displayed the same list. The panel now names the post, by
+ * the platform's own id — the only id the comments endpoint knows.
+ */
+describe("ZernioService.listPostComments", () => {
+  let prisma: { workspace: { findUnique: jest.Mock }; channel: { findFirst: jest.Mock } };
+  let client: { listComments: jest.Mock; getPostComments: jest.Mock };
+  let svc: ZernioService;
+
+  beforeEach(() => {
+    prisma = {
+      workspace: { findUnique: jest.fn().mockResolvedValue({ zernioProfileId: "prof1" }) },
+      channel: { findFirst: jest.fn().mockResolvedValue({ externalId: "acc-own" }) },
+    };
+    client = {
+      listComments: jest.fn(),
+      getPostComments: jest
+        .fn()
+        .mockResolvedValue([{ id: "cmt1", message: "on this post", from: { name: "Jane" } }]),
+    };
+    svc = new ZernioService(
+      prisma as unknown as PrismaService,
+      {} as unknown as RealtimeService,
+      {} as unknown as MediaService,
+      client as unknown as ZernioClient,
+      { onInboundMessage: jest.fn(), onOutboundReply: jest.fn() } as never,
+      { ask: jest.fn().mockResolvedValue(null) } as never,
+      { isConfigured: () => false, notifyInbound: jest.fn() } as unknown as AiBridgeService,
+    );
+  });
+
+  it("fetches only the named post, through the workspace's own account", async () => {
+    const rows = await svc.listPostComments("ws1", "Facebook", "native_1");
+
+    expect(client.getPostComments).toHaveBeenCalledTimes(1);
+    expect(client.getPostComments).toHaveBeenCalledWith("native_1", "acc-own");
+    // The page-wide listing is what made every post show the same comments.
+    expect(client.listComments).not.toHaveBeenCalled();
+    expect(rows).toEqual([
+      expect.objectContaining({ id: "cmt1", postId: "native_1", platform: "facebook", accountId: "acc-own" }),
+    ]);
+  });
+
+  it("without a mirrored channel, takes the account from the workspace's own comment feed", async () => {
+    prisma.channel.findFirst.mockResolvedValue(null);
+    client.listComments.mockResolvedValue([
+      { id: "native_other", accountId: "acc-x", platform: "facebook", commentCount: 4 },
+      { id: "native_1", accountId: "acc-legacy", platform: "facebook", commentCount: 1 },
+    ]);
+
+    await svc.listPostComments("ws1", "facebook", "native_1");
+
+    expect(client.getPostComments).toHaveBeenCalledTimes(1);
+    expect(client.getPostComments).toHaveBeenCalledWith("native_1", "acc-legacy");
+  });
+
+  it("returns nothing for a post that is not in the workspace's feed", async () => {
+    prisma.channel.findFirst.mockResolvedValue(null);
+    client.listComments.mockResolvedValue([
+      { id: "native_1", accountId: "acc-legacy", platform: "facebook", commentCount: 1 },
+    ]);
+
+    expect(await svc.listPostComments("ws1", "facebook", "someone-elses-post")).toEqual([]);
+    expect(client.getPostComments).not.toHaveBeenCalled();
+  });
+});
+
+describe("nativePostId", () => {
+  it("picks the entry for the asked platform on a post sent to several", () => {
+    const post = {
+      _id: "z1",
+      platforms: [
+        { platform: "instagram", platformPostId: "ig_9" },
+        { platform: "facebook", platformPostId: "fb_9" },
+      ],
+    };
+    expect(nativePostId(post, "facebook")).toBe("fb_9");
+    expect(nativePostId(post)).toBe("ig_9");
+  });
+
+  it("is null when the post has no platform id yet", () => {
+    expect(nativePostId({ _id: "z1", platforms: ["facebook"] }, "facebook")).toBeNull();
+    expect(nativePostId({ _id: "z1" })).toBeNull();
   });
 });
 

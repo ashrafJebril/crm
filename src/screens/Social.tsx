@@ -43,6 +43,8 @@ import { ContentCalendar } from "@/screens/social/ContentCalendar";
 
 interface LiveFbPost {
   id: string;
+  /** The post's id on the platform itself; comments are keyed by it. */
+  nativeId?: string | null;
   body: string;
   mediaUrl?: string;
   /** The picture at full size; `mediaUrl` is the small one. */
@@ -62,6 +64,8 @@ interface LiveFbPost {
 
 interface LiveFbComment {
   id: string;
+  /** The native id of the post this comment is on. */
+  postId?: string | null;
   author: string;
   authorId?: string;
   authorUsername?: string | null;
@@ -317,6 +321,7 @@ function SocialImpl() {
   /* ── Live Instagram integration ───────────────────────────────────────── */
   interface LiveIgPost {
     id: string;
+    nativeId?: string | null;
     body: string;
     mediaUrl?: string;
     fullMediaUrl?: string | null;
@@ -514,9 +519,17 @@ function SocialImpl() {
     baseSelected !== null &&
     ((baseSelected.platform === "facebook" && liveFbPostIds.has(baseSelected.id)) ||
       (baseSelected.platform === "instagram" && liveIgPostIds.has(baseSelected.id)));
+  // Comments are asked for ONE post, by its id on the platform. Asking for
+  // the platform alone returned every comment on the page, and the panel
+  // showed that same list under whichever post was open.
+  const selectedNativeId = useMemo(() => {
+    if (!selectedIsLive || !baseSelected) return null;
+    const rows = baseSelected.platform === "facebook" ? liveFbQ.data : liveIgQ.data;
+    return rows?.find((p) => p.id === baseSelected.id)?.nativeId ?? null;
+  }, [selectedIsLive, baseSelected, liveFbQ.data, liveIgQ.data]);
   const liveCommentsQ = useFetch<LiveFbComment[]>(
-    selectedIsLive && baseSelected
-      ? `/integrations/zernio/comments?platform=${baseSelected.platform}`
+    selectedNativeId && baseSelected
+      ? `/integrations/zernio/comments?platform=${baseSelected.platform}&postId=${encodeURIComponent(selectedNativeId)}`
       : null,
   );
 
@@ -530,8 +543,12 @@ function SocialImpl() {
   // the rest of the screen (sorting, like-toggle, composer) keeps working
   // unchanged.
   useEffect(() => {
-    if (!selectedIsLive || !baseSelected) return;
-    const list = liveCommentsQ.data;
+    if (!selectedNativeId || !baseSelected) return;
+    // While the request for a newly opened post is in flight, `data` is
+    // still the previous post's list (useFetch keeps the last result on a
+    // key change). Wait for the answer, and take only this post's rows.
+    if (liveCommentsQ.loading) return;
+    const list = liveCommentsQ.data?.filter((c) => c.postId === selectedNativeId);
     if (!list) return;
     const mapped: SocialComment[] = list.map((c) => ({
       id: c.id,
@@ -558,12 +575,14 @@ function SocialImpl() {
       return { ...prev, [baseSelected.id]: { comments: mapped } };
     });
     setLoadedCommentsFor(baseSelected.id);
-  }, [selectedIsLive, liveCommentsQ.data, baseSelected]);
+  }, [selectedNativeId, liveCommentsQ.data, liveCommentsQ.loading, baseSelected]);
 
   // Whether the comments visible in the side panel are fresh for the
   // selected post. Drives the skeleton during post-to-post navigation.
+  // A post with no native id has no comments to ask for, so nothing loads.
   const commentsAreFresh =
-    !selectedIsLive ||
+    !selectedNativeId ||
+    liveCommentsQ.error !== null ||
     (loadedCommentsFor === baseSelected?.id && !liveCommentsQ.loading);
 
   // Apply overrides on top of the base selected post.

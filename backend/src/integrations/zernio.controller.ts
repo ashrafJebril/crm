@@ -161,7 +161,13 @@ export class ZernioController {
   }
 
   @Get("integrations/zernio/comments")
-  comments(@CurrentWorkspace() workspaceId: string, @Query("platform") platform?: string) {
+  comments(
+    @CurrentWorkspace() workspaceId: string,
+    @Query("platform") platform?: string,
+    /** A post's `nativeId` from the feed: only that post's comments. */
+    @Query("postId") postId?: string,
+  ) {
+    if (platform && postId) return this.zernio.listPostComments(workspaceId, platform, postId);
     return this.zernio.listComments(workspaceId, platform);
   }
 
