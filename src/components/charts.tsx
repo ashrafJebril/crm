@@ -96,6 +96,8 @@ interface AreaChartProps {
   b: number[];
   w?: number;
   h?: number;
+  /** Stretch to the container width instead of drawing at a fixed `w`. */
+  fluid?: boolean;
 }
 
 export const AreaChart = memo(function AreaChart({
@@ -103,14 +105,23 @@ export const AreaChart = memo(function AreaChart({
   b,
   w = 600,
   h = 180,
+  fluid = false,
 }: AreaChartProps) {
   const max = Math.max(...a, ...b) * 1.1 || 1;
-  const sx = w / (a.length - 1);
+  const sx = w / Math.max(a.length - 1, 1);
   const path = (vs: number[]) =>
     vs.map((v, i) => `${i === 0 ? "M" : "L"} ${i * sx} ${h - (v / max) * (h - 24) - 12}`).join(" ");
   const area = (vs: number[]) => `${path(vs)} L ${w} ${h} L 0 ${h} Z`;
   return (
-    <svg width={w} height={h} style={{ display: "block", maxWidth: "100%" }}>
+    <svg
+      width={fluid ? "100%" : w}
+      height={h}
+      // Fluid: the drawing stretches sideways with the card; strokes keep
+      // their thickness through vector-effect below.
+      viewBox={fluid ? `0 0 ${w} ${h}` : undefined}
+      preserveAspectRatio={fluid ? "none" : undefined}
+      style={{ display: "block", maxWidth: "100%" }}
+    >
       {[0, 0.25, 0.5, 0.75, 1].map((p, i) => (
         <line
           key={i}
@@ -120,11 +131,12 @@ export const AreaChart = memo(function AreaChart({
           y2={p * (h - 24) + 12}
           stroke="var(--line-soft)"
           strokeDasharray="2 4"
+          vectorEffect="non-scaling-stroke"
         />
       ))}
       <path d={area(a)} fill="var(--accent)" opacity="0.12" />
-      <path d={path(a)} fill="none" stroke="var(--accent)" strokeWidth="2" />
-      <path d={path(b)} fill="none" stroke="var(--ink-3)" strokeWidth="1.5" strokeDasharray="3 3" />
+      <path d={path(a)} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      <path d={path(b)} fill="none" stroke="var(--ink-3)" strokeWidth="1.5" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 });

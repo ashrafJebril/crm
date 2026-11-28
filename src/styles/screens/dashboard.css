@@ -4,13 +4,19 @@
 
 .dash-page { overflow-y: auto; flex: 1; }
 .dash-body { padding: 0 24px 24px; display: grid; gap: 16px; }
-.dash-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+/* As many columns as there are tiles, so a hidden tile leaves no gap. */
+.dash-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+/* The chart, the channel mix and the running campaigns. */
+.dash-row3 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.dash-activity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
 .dash-charts { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .dash-cards { display: grid; gap: 16px; }
 
 @media (max-width: 1023.98px) {
   .dash-body { grid-template-columns: minmax(0, 1fr); }
   .dash-charts { grid-template-columns: minmax(0, 1fr); }
+  .dash-row3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dash-row3 > :first-child { grid-column: 1 / -1; }
   /* The inline template is computed from the visible cards. */
   .dash-cards { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
@@ -18,4 +24,6 @@
   .dash-body { padding: 0 12px 16px; gap: 12px; }
   .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .dash-cards { grid-template-columns: minmax(0, 1fr) !important; gap: 12px; }
+  .dash-row3 { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .dash-activity { grid-template-columns: minmax(0, 1fr); }
 }
