@@ -6,17 +6,27 @@ import { useRealtime } from "@/api/useRealtime";
 import { PostWizard } from "@/components/postWizard/PostWizard";
 import { PageHeader } from "@/components/PageHeader";
 import { Avatar } from "@/components/Avatar";
-import { PhotoSlot } from "@/components/PhotoSlot";
 import { CommentSkeleton, PostCardSkeleton } from "@/components/Skeleton";
 import { feedState, isFeedPending, type FeedState } from "./social/feedState";
 import { IMPORT_POLL_MS, type ImportStatusResponse } from "./social/importProgress";
 import { ImportBanner } from "./social/ImportBanner";
 import {
+  LayoutToggle,
+  PostDetailMedia,
+  PostRow,
+  PostStats,
+  PostTile,
+  formatCount,
+  readFeedLayout,
+  saveFeedLayout,
+  type FeedLayout,
+  type PostPicture,
+} from "./social/FeedViews";
+import {
   IconBolt,
   IconCheckCircle,
   IconChev,
   IconHand,
-  IconMore,
   IconSend,
   IconStar,
 } from "@/icons";
@@ -35,6 +45,10 @@ interface LiveFbPost {
   id: string;
   body: string;
   mediaUrl?: string;
+  /** The picture at full size; `mediaUrl` is the small one. */
+  fullMediaUrl?: string | null;
+  isVideo?: boolean;
+  mediaCount?: number;
   attachmentType?: string;
   attachmentTitle?: string;
   permalink?: string;
@@ -179,12 +193,6 @@ function PlatformMark({ platform, size = 18 }: PlatformMarkProps) {
 // TikTok stays in the SocialPlatform type but is hidden until we support it.
 const PLATFORMS: SocialPlatform[] = ["facebook", "instagram"];
 
-function formatCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toLocaleString();
-}
-
 interface CommentSheet {
   comments: SocialComment[];
 }
@@ -311,6 +319,9 @@ function SocialImpl() {
     id: string;
     body: string;
     mediaUrl?: string;
+    fullMediaUrl?: string | null;
+    isVideo?: boolean;
+    mediaCount?: number;
     attachmentType?: string;
     permalink?: string;
     createdAt?: string;
@@ -448,16 +459,26 @@ function SocialImpl() {
     }));
   }, [liveIgQ.data, igUsername]);
 
-  const liveMediaMap = useMemo<Record<string, string>>(() => {
-    const m: Record<string, string> = {};
-    for (const p of liveFbQ.data ?? []) {
-      if (p.mediaUrl) m[p.id] = p.mediaUrl;
-    }
-    for (const p of liveIgQ.data ?? []) {
-      if (p.mediaUrl) m[p.id] = p.mediaUrl;
+  const liveMediaMap = useMemo<Record<string, PostPicture>>(() => {
+    const m: Record<string, PostPicture> = {};
+    for (const p of [...(liveFbQ.data ?? []), ...(liveIgQ.data ?? [])]) {
+      if (!p.mediaUrl && !p.fullMediaUrl) continue;
+      m[p.id] = {
+        thumb: p.mediaUrl,
+        full: p.fullMediaUrl ?? undefined,
+        isVideo: p.isVideo,
+        count: p.mediaCount,
+      };
     }
     return m;
   }, [liveFbQ.data, liveIgQ.data]);
+
+  // List or grid, remembered between visits.
+  const [feedLayout, setFeedLayout] = useState<FeedLayout>(readFeedLayout);
+  const chooseFeedLayout = (next: FeedLayout) => {
+    setFeedLayout(next);
+    saveFeedLayout(next);
+  };
 
   /* ── Per-platform feed (memoized) ─────────────────────────────────────── */
   // No mock fallback — when an integration isn't connected (or has no posts),
@@ -750,6 +771,23 @@ function SocialImpl() {
     setReplyTo(null);
   }
 
+  /** One post in the feed: a row in the list, a tile in the grid. */
+  const renderPost = (post: SocialPost) => {
+    const Item = feedLayout === "grid" ? PostTile : PostRow;
+    return (
+      <Item
+        key={post.id}
+        post={post}
+        picture={liveMediaMap[post.id]}
+        body={isAr && post.bodyAr ? post.bodyAr : post.body}
+        comments={getCurrentComments(post).length || post.commentCount || 0}
+        active={selected?.id === post.id}
+        onSelect={() => selectPost(post.id)}
+        tx={tx}
+      />
+    );
+  };
+
   return (
     <div
       style={{
@@ -889,8 +927,11 @@ function SocialImpl() {
                 {tx(`Connected · ${fbPageName}`, `متصل · ${fbPageName}`)}
               </span>
             )}
-            <span className="mono muted" style={{ fontSize: 11 }}>
-              {feedPending ? tx("loading…", "تحميل…") : `${feed.length} ${tx("posts", "منشور")}`}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {feedPending ? tx("loading…", "تحميل…") : `${feed.length} ${tx("posts", "منشور")}`}
+              </span>
+              <LayoutToggle value={feedLayout} onChange={chooseFeedLayout} tx={tx} />
             </span>
           </div>
           {platform === "facebook" && (
@@ -1016,189 +1057,19 @@ function SocialImpl() {
               feedPending &&
               feed.length === 0
             ) &&
-              feed.map((post) => {
-              const isActive = selected?.id === post.id;
-              const body = isAr && post.bodyAr ? post.bodyAr : post.body;
-              const liveComments = getCurrentComments(post);
-              return (
+              (feedLayout === "grid" ? (
                 <div
-                  key={post.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => selectPost(post.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      selectPost(post.id);
-                    }
-                  }}
-                  className="post-card"
-                  data-active={isActive ? "true" : "false"}
                   style={{
-                    textAlign: "start",
-                    padding: 14,
-                    border: `1px solid ${isActive ? "var(--accent-ring)" : "var(--line-soft)"}`,
-                    background: isActive ? "var(--accent-soft)" : "var(--bg-1)",
-                    borderRadius: 12,
-                    cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(132px, 1fr))",
                     gap: 10,
-                    color: "inherit",
-                    font: "inherit",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div style={{ position: "relative", flex: "0 0 auto" }}>
-                      <Avatar name={post.author} color="200" size="lg" />
-                      <span
-                        style={{
-                          position: "absolute",
-                          insetInlineEnd: -2,
-                          bottom: -2,
-                          display: "inline-flex",
-                        }}
-                      >
-                        <PlatformMark platform={post.platform} size={14} />
-                      </span>
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          minWidth: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontWeight: 600,
-                            fontSize: 13.5,
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                          }}
-                        >
-                          {post.author}
-                        </span>
-                        {post.authorVerified && (
-                          <span
-                            style={{
-                              color: "var(--accent)",
-                              display: "inline-flex",
-                            }}
-                            title={tx("Verified", "موثّق")}
-                          >
-                            <IconCheckCircle w={13} />
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="mono muted"
-                        style={{
-                          fontSize: 11,
-                          display: "flex",
-                          gap: 6,
-                          alignItems: "center",
-                        }}
-                      >
-                        <span>{post.authorHandle}</span>
-                        <span>·</span>
-                        <span>{post.postedAt}</span>
-                      </div>
-                    </div>
-                    {/* Zernio can't edit/delete externally-published posts, so
-                        this is decorative — no action menu. */}
-                    <span
-                      onClick={(e) => e.stopPropagation()}
-                      style={{
-                        color: "var(--ink-3)",
-                        display: "inline-flex",
-                        padding: 4,
-                      }}
-                    >
-                      <IconMore w={14} />
-                    </span>
-                  </div>
-
-                  <div
-                    style={{
-                      fontSize: 13.5,
-                      lineHeight: 1.5,
-                      color: "var(--ink-1)",
-                      whiteSpace: "pre-wrap",
-                    }}
-                  >
-                    {body}
-                  </div>
-
-                  {liveMediaMap[post.id] ? (
-                    <img
-                      src={liveMediaMap[post.id]}
-                      alt={post.mediaLabel ?? ""}
-                      loading="lazy"
-                      style={{
-                        width: "100%",
-                        height: post.platform === "tiktok" ? 320 : 200,
-                        objectFit: "cover",
-                        borderRadius: "var(--r-md)",
-                        background: "var(--bg-2)",
-                      }}
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).style.display = "none";
-                      }}
-                    />
-                  ) : (
-                    <PhotoSlot
-                      label={post.mediaLabel ?? tx("media", "وسائط")}
-                      h={post.platform === "tiktok" ? 320 : 200}
-                    />
-                  )}
-
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 14,
-                      fontSize: 12,
-                      color: "var(--ink-2)",
-                      fontFamily: "var(--font-mono)",
-                      paddingTop: 4,
-                      borderTop: "1px solid var(--line-soft)",
-                      marginTop: 2,
-                    }}
-                  >
-                    <span title={tx("Likes", "إعجابات")}>
-                      ❤︎ {formatCount(post.likes)}
-                    </span>
-                    <span title={tx("Shares", "مشاركات")}>
-                      ↗ {formatCount(post.shares)}
-                    </span>
-                    <span title={tx("Comments", "تعليقات")}>
-                      💬 {formatCount(liveComments.length || post.commentCount || 0)}
-                    </span>
-                    {/* Shown wherever the platform reports a figure. Hidden
-                        at 0, which means insights have not synced for that
-                        post yet — "0 views" under a post that plainly had
-                        some would be a lie. */}
-                    {!!post.views && (
-                      <span
-                        style={{ marginInlineStart: "auto" }}
-                        title={tx("Views", "مشاهدات")}
-                      >
-                        ▶ {formatCount(post.views)}
-                      </span>
-                    )}
-                    {!!post.reach && (
-                      <span title={tx("Accounts reached", "حسابات وصلها")}>
-                        ◎ {formatCount(post.reach)}
-                      </span>
-                    )}
-                  </div>
+                  {feed.map(renderPost)}
                 </div>
-              );
-            })}
+              ) : (
+                feed.map(renderPost)
+              ))}
           </div>
         </div>
 
@@ -1236,22 +1107,43 @@ function SocialImpl() {
                     {selected.authorHandle} · {selected.postedAt}
                   </span>
                 </div>
+              </div>
+
+              {/* The post in full, then its comments, in one scrolling column.
+                  The feed only shows small squares, so this is where the whole
+                  picture is seen. */}
+              <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+              <div
+                style={{
+                  padding: "14px 18px",
+                  borderBottom: "1px solid var(--line-soft)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <PostDetailMedia key={selected.id} picture={liveMediaMap[selected.id]} tx={tx} />
                 <div
                   style={{
                     fontSize: 13.5,
                     lineHeight: 1.55,
                     color: "var(--ink-1)",
                     whiteSpace: "pre-wrap",
-                    // Long captions must not shove the comments below the fold:
-                    // the caption scrolls inside its own box instead, keeping
-                    // the comments bar + list always on screen.
-                    maxHeight: "30vh",
+                    overflowWrap: "anywhere",
+                    // A long caption scrolls inside its own box, so it cannot
+                    // push the comments a whole screen further down.
+                    maxHeight: "22vh",
                     overflowY: "auto",
                     paddingInlineEnd: 6,
                   }}
                 >
                   {isAr && selected.bodyAr ? selected.bodyAr : selected.body}
                 </div>
+                <PostStats
+                  post={selected}
+                  comments={sortedComments.length || selected.commentCount || 0}
+                  tx={tx}
+                />
               </div>
 
               <div
@@ -1261,6 +1153,11 @@ function SocialImpl() {
                   display: "flex",
                   alignItems: "center",
                   gap: 10,
+                  // Stays in view while the comments scroll under it.
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 1,
+                  background: "var(--bg)",
                 }}
               >
                 <span style={{ fontSize: 13, fontWeight: 500 }}>
@@ -1289,8 +1186,6 @@ function SocialImpl() {
 
               <div
                 style={{
-                  flex: 1,
-                  overflowY: "auto",
                   padding: "12px 18px",
                   display: "flex",
                   flexDirection: "column",
@@ -1440,6 +1335,7 @@ function SocialImpl() {
                     {tx("No comments yet.", "لا توجد تعليقات بعد.")}
                   </div>
                 )}
+              </div>
               </div>
 
               <div
@@ -1796,6 +1692,10 @@ function SocialImpl() {
         .post-card { transition: transform .12s ease, border-color .12s ease, background .12s ease; }
         .post-card:hover { transform: translateY(-1px); border-color: var(--line); }
         .post-card[data-active="true"] { box-shadow: 0 0 0 1px var(--accent-ring) inset; }
+        .post-tile { transition: transform .12s ease, border-color .12s ease; }
+        .post-tile:hover { transform: translateY(-1px); border-color: var(--line); }
+        .post-tile[data-active="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .post-card:focus-visible, .post-tile:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
         .like-btn:hover { color: var(--ink) !important; }
         @media (max-width: 1023.98px) {
           .insights-panel { display: none; }

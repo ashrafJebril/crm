@@ -1227,7 +1227,7 @@ export interface ZernioPost {
   text?: string;
   mediaUrls?: string[];
   thumbnailUrl?: string;
-  mediaItems?: Array<{ url?: string }>;
+  mediaItems?: Array<{ url?: string; type?: string }>;
   mediaType?: string;
   title?: string;
   status?: string;
