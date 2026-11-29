@@ -6,7 +6,7 @@ import { SettingsCard, Field, ErrorRow, inputStyle } from "@/screens/settings/fo
 import { Modal } from "@/components/Modal";
 import { Toggle } from "@/components/Toggle";
 import { IconPlus, IconBolt } from "@/icons";
-import { parseToolJson, type JsonField } from "./toolJson";
+import { buildEditBody, headerRowsFromNames, parseToolJson, type HeaderRow, type JsonField } from "./toolJson";
 import { ToolCallLog } from "./ToolCallLog";
 
 interface LTool {
@@ -18,6 +18,9 @@ interface LTool {
   enabled: boolean;
   created_at: string;
   params: string[];
+  header_names: string[];
+  body_template: Record<string, unknown> | null;
+  param_descriptions: Record<string, string>;
   /** Whether the agent may call this tool (stored in l, read back on list). */
   bound: boolean;
 }
@@ -37,6 +40,9 @@ interface CreateToolInput {
   param_descriptions?: Record<string, string>;
 }
 
+const jsonText = (v: object | null | undefined) =>
+  v && Object.keys(v).length > 0 ? JSON.stringify(v, null, 2) : "";
+
 const EMPTY_JSON: Record<JsonField, string> = { headers: "", body_template: "", param_descriptions: "" };
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -48,6 +54,9 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
   const [logsFor, setLogsFor] = useState<LTool | null>(null);
 
   const createMut = useMutation<CreateToolInput, LTool>((input) => api.post("/integrations/l/tools", input));
+  const updateMut = useMutation<{ id: string; body: unknown }, LTool>(({ id, body }) =>
+    api.patch(`/integrations/l/tools/${id}`, body),
+  );
   const deleteMut = useMutation<{ id: string }, { ok: true }>(({ id }) => api.delete(`/integrations/l/tools/${id}`));
   const bindMut = useMutation<{ id: string; on: boolean }, { ok: true }>(({ id, on }) =>
     on ? api.post(`/integrations/l/tools/${id}/binding`) : api.delete(`/integrations/l/tools/${id}/binding`),
@@ -65,20 +74,69 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
   // Optional JSON boxes, kept as typed until Create.
   const [json, setJson] = useState<Record<JsonField, string>>(EMPTY_JSON);
 
+  // Edit mode: the tool being edited, and its header rows.
+  const [editing, setEditing] = useState<LTool | null>(null);
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
+
+  function openEdit(t: LTool) {
+    setError(null);
+    setEditing(t);
+    setForm({ name: t.name, description: t.description, method: t.method, url_template: t.url_template });
+    setJson({
+      headers: "",
+      body_template: jsonText(t.body_template),
+      param_descriptions: jsonText(t.param_descriptions),
+    });
+    setHeaderRows(headerRowsFromNames(t.header_names ?? []));
+    setShowAdd(true);
+  }
+
+  function closeForm() {
+    if (editing) {
+      // Don't leak an edited tool's values into the next "Add tool".
+      setForm({ name: "", description: "", method: "GET", url_template: "" });
+      setJson(EMPTY_JSON);
+    }
+    setShowAdd(false);
+    setEditing(null);
+    setHeaderRows([]);
+  }
+
+  const jsonError = (field: JsonField) =>
+    ({
+      headers: tx("Headers must be a JSON object of text values.", "الترويسات لازم تكون كائن JSON قيمه نصوص."),
+      body_template: tx("Body template must be a JSON object.", "قالب الطلب لازم يكون كائن JSON."),
+      param_descriptions: tx(
+        "Parameter descriptions must be a JSON object of text values.",
+        "وصف المعاملات لازم يكون كائن JSON قيمه نصوص.",
+      ),
+    })[field];
+
+  async function onSave() {
+    if (!editing) return;
+    setError(null);
+    const built = buildEditBody(form, json, headerRows);
+    if (!built.ok) {
+      setError(jsonError(built.field));
+      return;
+    }
+    try {
+      const saved = await updateMut.mutate({ id: editing.id, body: built.body });
+      // Keep the row's binding; l's response doesn't carry it.
+      listQ.setData((prev) =>
+        prev && { ...prev, tools: prev.tools.map((row) => (row.id === saved.id ? { ...row, ...saved } : row)) },
+      );
+      closeForm();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   async function onCreate() {
     setError(null);
     const parsed = parseToolJson(json);
     if (!parsed.ok) {
-      setError(
-        {
-          headers: tx("Headers must be a JSON object of text values.", "الترويسات لازم تكون كائن JSON قيمه نصوص."),
-          body_template: tx("Body template must be a JSON object.", "قالب الطلب لازم يكون كائن JSON."),
-          param_descriptions: tx(
-            "Parameter descriptions must be a JSON object of text values.",
-            "وصف المعاملات لازم يكون كائن JSON قيمه نصوص.",
-          ),
-        }[parsed.field],
-      );
+      setError(jsonError(parsed.field));
       return;
     }
     const { ok: _ok, ...extra } = parsed;
@@ -129,7 +187,10 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
       )}
       footer={
         canEdit && (
-          <button type="button" className="btn primary" onClick={() => setShowAdd(true)}>
+          <button type="button" className="btn primary" onClick={() => {
+              setEditing(null);
+              setShowAdd(true);
+            }}>
             <IconPlus w={13} />
             {tx("Add tool", "إضافة أداة")}
           </button>
@@ -178,6 +239,9 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
           </button>
           {canEdit && (
             <>
+              <button type="button" className="btn ghost sm" onClick={() => openEdit(toolRow)}>
+                {tx("Edit", "تعديل")}
+              </button>
               <Toggle on={toolRow.bound} onChange={(on) => onToggle(toolRow.id, on)} />
               <button type="button" className="btn ghost sm" onClick={() => onDelete(toolRow.id)}>
                 {tx("Delete", "حذف")}
@@ -197,7 +261,10 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
       )}
 
       {showAdd && (
-        <Modal onClose={() => setShowAdd(false)} label={tx("Add tool", "إضافة أداة")}>
+        <Modal
+          onClose={closeForm}
+          label={editing ? tx("Edit tool", "تعديل الأداة") : tx("Add tool", "إضافة أداة")}
+        >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <Field label={tx("Name", "الاسم")} hint={tx("Lowercase, e.g. search_listings", "أحرف صغيرة")}>
               <input
@@ -231,6 +298,59 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
                 style={{ ...inputStyle, fontFamily: "var(--font-mono)" }}
               />
             </Field>
+            {editing ? (
+              <Field
+                label={tx("Headers (optional)", "الترويسات (اختياري)")}
+                hint={tx(
+                  "Saved values are never shown. Leave a saved value blank to keep it; remove the row to delete it.",
+                  "القيم المحفوظة ما بتنعرض. اتركها فارغة للإبقاء عليها، أو احذف السطر لحذفها.",
+                )}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {headerRows.map((row, i) => (
+                    <div key={i} style={{ display: "flex", gap: 6 }}>
+                      <input
+                        value={row.name}
+                        readOnly={row.saved}
+                        onChange={(e) =>
+                          setHeaderRows(headerRows.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)))
+                        }
+                        placeholder="x-api-key"
+                        spellCheck={false}
+                        style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }}
+                      />
+                      <input
+                        type="password"
+                        value={row.value}
+                        onChange={(e) =>
+                          setHeaderRows(headerRows.map((r, j) => (j === i ? { ...r, value: e.target.value } : r)))
+                        }
+                        placeholder={
+                          row.saved ? tx("Saved — leave blank to keep", "محفوظة — اتركها فارغة للإبقاء عليها") : ""
+                        }
+                        autoComplete="off"
+                        style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => setHeaderRows(headerRows.filter((_, j) => j !== i))}
+                      >
+                        {tx("Remove", "إزالة")}
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={() => setHeaderRows([...headerRows, { name: "", value: "", saved: false }])}
+                  >
+                    {tx("Add header", "إضافة ترويسة")}
+                  </button>
+                </div>
+              </Field>
+            ) : (
             <Field
               label={tx("Headers (optional)", "الترويسات (اختياري)")}
               hint={tx("JSON. Sent with every call; not shown again after saving.", "JSON. بتنبعت مع كل طلب، وما بتنعرض بعد الحفظ.")}
@@ -245,6 +365,7 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
                 style={{ ...inputStyle, fontFamily: "var(--font-mono)", resize: "vertical" }}
               />
             </Field>
+            )}
             <Field
               label={tx("Body template (optional)", "قالب الطلب (اختياري)")}
               hint={tx("JSON sent as the request body. {name} becomes a parameter, like in the URL.", "JSON بينبعت كجسم الطلب. {name} بيصير معامل، متل الرابط.")}
@@ -275,10 +396,12 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
             <button
               type="button"
               className="btn primary"
-              onClick={onCreate}
-              disabled={!form.name || !form.description || !form.url_template}
+              onClick={editing ? onSave : onCreate}
+              disabled={
+                !form.name || !form.description || !form.url_template || (editing ? updateMut.loading : createMut.loading)
+              }
             >
-              {tx("Create", "إنشاء")}
+              {editing ? tx("Save changes", "حفظ التغييرات") : tx("Create", "إنشاء")}
             </button>
           </div>
         </Modal>

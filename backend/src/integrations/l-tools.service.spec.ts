@@ -52,6 +52,22 @@ describe("LToolsService", () => {
     expect(await svc.list("ws-1")).toEqual({ connected: false, tools: [] });
   });
 
+  it("updates a tool with a PATCH to l, passing null header values through", async () => {
+    client.request.mockResolvedValue(TOOL);
+    const input = { description: "new", headers: { "x-api-key": null, "x-new": "v" } };
+    const result = await svc.updateTool("ws-1", "tool 1", input);
+    expect(result).toEqual(TOOL);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools/tool%201", {
+      method: "PATCH",
+      body: input,
+    });
+  });
+
+  it("refuses to update a tool when unlinked", async () => {
+    prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
+    await expect(svc.updateTool("ws-1", "tool-1", {})).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
   it("creates a tool", async () => {
     client.request.mockResolvedValue(TOOL);
     const input = { name: "weather", description: "d", method: "GET", url_template: "https://x/{city}" };
