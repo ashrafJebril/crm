@@ -160,10 +160,27 @@ function timeStrip(unit: string, bytes: number): number {
   htmlToText(html, 200_000);
   return Number(process.hrtime.bigint() - t0) / 1e6;
 }
+/** Best of `n` runs: CPU contention only ever adds time, so the min is the cleanest sample. */
+function bestOf(n: number, unit: string, bytes: number): number {
+  let best = Infinity;
+  for (let i = 0; i < n; i++) best = Math.min(best, timeStrip(unit, bytes));
+  return best;
+}
+/**
+ * A full parallel jest run can still skew one measurement, so re-measure up
+ * to 3 times before failing. A quadratic path fails every attempt (16x vs the
+ * 8x bound); noise does not repeat.
+ */
 function expectLinear(unit: string) {
   timeStrip(unit, 64 * 1024); // warm up
-  const one = Math.min(timeStrip(unit, 512 * 1024), timeStrip(unit, 512 * 1024));
-  const two = Math.min(timeStrip(unit, 2 * 1024 * 1024), timeStrip(unit, 2 * 1024 * 1024));
+  let one = 0;
+  let two = 0;
+  let ratioOk = false;
+  for (let attempt = 0; attempt < 3 && !ratioOk; attempt++) {
+    one = bestOf(5, unit, 512 * 1024);
+    two = bestOf(5, unit, 2 * 1024 * 1024);
+    ratioOk = two <= Math.max(8 * one, 50);
+  }
   expect(two).toBeLessThan(5000);
-  expect({ unit, ratioOk: two <= Math.max(8 * one, 50) }).toEqual({ unit, ratioOk: true });
+  expect({ unit, ratioOk, one, two }).toEqual({ unit, ratioOk: true, one, two });
 }
