@@ -7,6 +7,7 @@ import { Modal } from "@/components/Modal";
 import { Toggle } from "@/components/Toggle";
 import { Badge } from "@/components/Badge";
 import { IconPlus, IconGlobe } from "@/icons";
+import { ToolCallLog } from "./ToolCallLog";
 
 interface LMcpServer {
   id: string;
@@ -43,6 +44,7 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
   const listQ = useFetch<LMcpServerList>("/integrations/l/mcp-servers");
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [logsFor, setLogsFor] = useState<LMcpServer | null>(null);
   const [testResults, setTestResults] = useState<Record<string, LMcpTestResult>>({});
 
   const createMut = useMutation<CreateServerInput, LMcpServer>((input) =>
@@ -180,6 +182,9 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
                 <div className="mono" style={{ fontSize: 13, fontWeight: 500 }}>{server.name}</div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{server.description}</div>
               </div>
+              <button type="button" className="btn ghost sm" onClick={() => setLogsFor(server)}>
+                {tx("Logs", "السجل")}
+              </button>
               {canEdit && (
                 <>
                   <button type="button" className="btn ghost sm" onClick={() => onTest(server.id)}>
@@ -208,6 +213,16 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
           </div>
         );
       })}
+
+      {logsFor && (
+        <ToolCallLog
+          tx={tx}
+          title={tx(`Logs · ${logsFor.name}`, `السجل · ${logsFor.name}`)}
+          path={`/integrations/l/mcp-servers/${logsFor.id}/calls`}
+          showToolName
+          onClose={() => setLogsFor(null)}
+        />
+      )}
 
       {showAdd && (
         <Modal onClose={() => setShowAdd(false)} label={tx("Add MCP server", "إضافة خادم MCP")}>

@@ -2,6 +2,7 @@ import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { LAgentResolverService } from "./l-agent-resolver.service";
 import { LJoteckClient } from "./l-joteck.client";
+import type { LToolCall } from "./l-tools.service";
 
 export interface LMcpServer {
   id: string;
@@ -56,6 +57,15 @@ export class LMcpService {
     ]);
     const boundIds = new Set(boundServers.map((s) => s.id));
     return { connected: true, servers: servers.map((s) => ({ ...s, bound: boundIds.has(s.id) })) };
+  }
+
+  /** Calls to any of the server's tools (last 30 days, newest first), from l. */
+  async calls(workspaceId: string, serverId: string): Promise<LToolCall[]> {
+    const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
+    if (!lWorkspaceId) return [];
+    return this.client.request<LToolCall[]>(
+      `/workspaces/${lWorkspaceId}/mcp-servers/${encodeURIComponent(serverId)}/calls`,
+    );
   }
 
   async create(workspaceId: string, input: CreateLMcpServerInput): Promise<LMcpServer> {

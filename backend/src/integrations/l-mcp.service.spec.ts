@@ -45,6 +45,13 @@ describe("LMcpService", () => {
     expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/agents/customer-support/mcp-servers");
   });
 
+  it("reads a server's call log from l", async () => {
+    const CALL = { id: "c1", tool_name: "lookup", ok: true };
+    client.request.mockResolvedValue([CALL]);
+    expect(await svc.calls("ws-1", "srv-1")).toEqual([CALL]);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/mcp-servers/srv-1/calls");
+  });
+
   it("returns connected:false when unlinked", async () => {
     prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
     expect(await svc.list("ws-1")).toEqual({ connected: false, servers: [] });
