@@ -14,6 +14,11 @@ export interface LTool {
   params: string[];
 }
 
+/** A tool as the Tools tab shows it: `bound` is whether the agent may call it. */
+export interface LToolRow extends LTool {
+  bound: boolean;
+}
+
 export interface CreateLToolInput {
   name: string;
   description: string;
@@ -40,11 +45,18 @@ export class LToolsService {
     return ws?.lWorkspaceId ?? null;
   }
 
-  async list(workspaceId: string): Promise<{ connected: boolean; tools: LTool[] }> {
+  async list(workspaceId: string): Promise<{ connected: boolean; tools: LToolRow[] }> {
     const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
     if (!lWorkspaceId) return { connected: false, tools: [] };
-    const tools = await this.client.request<LTool[]>(`/workspaces/${lWorkspaceId}/tools`);
-    return { connected: true, tools };
+    // The binding lives in l, so read it back with the list. Without this the
+    // toggle had no source of truth and showed "off" after every reload.
+    const slug = await this.resolver.resolveSlug(workspaceId, lWorkspaceId);
+    const [tools, boundTools] = await Promise.all([
+      this.client.request<LTool[]>(`/workspaces/${lWorkspaceId}/tools`),
+      this.client.request<LTool[]>(`/workspaces/${lWorkspaceId}/agents/${slug}/tools`),
+    ]);
+    const boundIds = new Set(boundTools.map((t) => t.id));
+    return { connected: true, tools: tools.map((t) => ({ ...t, bound: boundIds.has(t.id) })) };
   }
 
   async create(workspaceId: string, input: CreateLToolInput): Promise<LTool> {

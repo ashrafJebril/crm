@@ -33,11 +33,18 @@ describe("LToolsService", () => {
     svc = moduleRef.get(LToolsService);
   });
 
-  it("lists tools for a connected workspace", async () => {
-    client.request.mockResolvedValue([TOOL]);
+  it("lists tools for a connected workspace, marking which are bound to the agent", async () => {
+    const OTHER = { ...TOOL, id: "tool-2", name: "other" };
+    client.request.mockImplementation(async (path: string) =>
+      path === "/workspaces/l-ws-1/tools" ? [TOOL, OTHER] : [TOOL],
+    );
     const result = await svc.list("ws-1");
-    expect(result).toEqual({ connected: true, tools: [TOOL] });
+    expect(result).toEqual({
+      connected: true,
+      tools: [{ ...TOOL, bound: true }, { ...OTHER, bound: false }],
+    });
     expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools");
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/agents/customer-support/tools");
   });
 
   it("returns connected:false when unlinked", async () => {

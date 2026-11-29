@@ -17,6 +17,8 @@ interface LTool {
   enabled: boolean;
   created_at: string;
   params: string[];
+  /** Whether the agent may call this tool (stored in l, read back on list). */
+  bound: boolean;
 }
 
 interface LToolList {
@@ -42,7 +44,6 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
   const listQ = useFetch<LToolList>("/integrations/l/tools");
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bound, setBound] = useState<Set<string>>(new Set());
 
   const createMut = useMutation<CreateToolInput, LTool>((input) => api.post("/integrations/l/tools", input));
   const deleteMut = useMutation<{ id: string }, { ok: true }>(({ id }) => api.delete(`/integrations/l/tools/${id}`));
@@ -102,13 +103,17 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
 
   async function onToggle(id: string, on: boolean) {
     setError(null);
-    const next = new Set(bound);
-    if (on) next.add(id);
-    else next.delete(id);
-    setBound(next);
+    // Flip the switch now; the server's list is the source of truth, so a
+    // failed save puts it back instead of leaving a switch that lies.
+    const setBoundTo = (value: boolean) =>
+      listQ.setData((prev) =>
+        prev && { ...prev, tools: prev.tools.map((row) => (row.id === id ? { ...row, bound: value } : row)) },
+      );
+    setBoundTo(on);
     try {
       await bindMut.mutate({ id, on });
     } catch (err) {
+      setBoundTo(!on);
       setError((err as Error).message);
     }
   }
@@ -168,7 +173,7 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
           </div>
           {canEdit && (
             <>
-              <Toggle on={bound.has(toolRow.id)} onChange={(on) => onToggle(toolRow.id, on)} />
+              <Toggle on={toolRow.bound} onChange={(on) => onToggle(toolRow.id, on)} />
               <button type="button" className="btn ghost sm" onClick={() => onDelete(toolRow.id)}>
                 {tx("Delete", "حذف")}
               </button>
