@@ -104,6 +104,11 @@ export class LConfigController {
     return this.tools.list(workspaceId);
   }
 
+  @Get("tools/:toolId/calls")
+  listToolCalls(@CurrentWorkspace() workspaceId: string, @Param("toolId") toolId: string) {
+    return this.tools.calls(workspaceId, toolId);
+  }
+
   @Post("tools")
   async createTool(
     @CurrentWorkspace() workspaceId: string,
@@ -153,6 +158,11 @@ export class LConfigController {
   @Get("mcp-servers")
   listMcpServers(@CurrentWorkspace() workspaceId: string) {
     return this.mcp.list(workspaceId);
+  }
+
+  @Get("mcp-servers/:serverId/calls")
+  listMcpServerCalls(@CurrentWorkspace() workspaceId: string, @Param("serverId") serverId: string) {
+    return this.mcp.calls(workspaceId, serverId);
   }
 
   @Post("mcp-servers")
