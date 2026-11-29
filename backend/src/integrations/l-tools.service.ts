@@ -12,6 +12,10 @@ export interface LTool {
   enabled: boolean;
   created_at: string;
   params: string[];
+  /** Saved header names. l never returns header values. */
+  header_names: string[];
+  body_template: Record<string, unknown> | null;
+  param_descriptions: Record<string, string>;
 }
 
 /** A tool as the Tools tab shows it: `bound` is whether the agent may call it. */
@@ -39,6 +43,21 @@ export interface CreateLToolInput {
   method: string;
   url_template: string;
   headers?: Record<string, string>;
+  body_template?: Record<string, unknown> | null;
+  param_descriptions?: Record<string, string>;
+}
+
+/**
+ * Only the fields present change. `headers` is the full set the tool should
+ * have afterwards: a string sets the value, null keeps the saved value, and a
+ * saved name left out is removed.
+ */
+export interface UpdateLToolInput {
+  name?: string;
+  description?: string;
+  method?: string;
+  url_template?: string;
+  headers?: Record<string, string | null>;
   body_template?: Record<string, unknown> | null;
   param_descriptions?: Record<string, string>;
 }
@@ -86,6 +105,15 @@ export class LToolsService {
     const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
     if (!lWorkspaceId) throw new ServiceUnavailableException("Workspace is not connected to Kewy");
     return this.client.request<LTool>(`/workspaces/${lWorkspaceId}/tools`, { method: "POST", body: input });
+  }
+
+  async updateTool(workspaceId: string, toolId: string, input: UpdateLToolInput): Promise<LTool> {
+    const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
+    if (!lWorkspaceId) throw new ServiceUnavailableException("Workspace is not connected to Kewy");
+    return this.client.request<LTool>(
+      `/workspaces/${lWorkspaceId}/tools/${encodeURIComponent(toolId)}`,
+      { method: "PATCH", body: input },
+    );
   }
 
   async remove(workspaceId: string, toolId: string): Promise<void> {

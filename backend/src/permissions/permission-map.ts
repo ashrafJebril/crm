@@ -458,6 +458,7 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /integrations/l/status": "agent.view",
   "GET /integrations/l/tools": "agent.view",
   "POST /integrations/l/tools": "agent.create",
+  "PATCH /integrations/l/tools/:toolId": "agent.create",
   "DELETE /integrations/l/tools/:toolId": "agent.delete",
   "GET /integrations/l/tools/:toolId/calls": "agent.view",
   "POST /integrations/l/tools/:toolId/binding": "agent.update",
