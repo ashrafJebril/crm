@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ActivityList } from "@/components/activities/ActivityList";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
@@ -33,6 +33,33 @@ import { ResolveDialog } from "./ResolveDialog";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES, categoryLabel, isCategory, priorityLabel, ticketPriority } from "./ticketFields";
 import { formatSlaDue, ticketSlaState } from "./ticketSla";
 import { ticketErrorText } from "./ticketErrors";
+import { useViewport } from "@/lib/useViewport";
+import { TicketConversation } from "./TicketConversation";
+import { conversationPlacement, type ConversationPlacement } from "./conversationPane";
+
+/** The ticket and where its linked conversation shows. The drawer frame and
+ *  the content both ask; React Query answers both from one request. */
+function useTicketConversation(ticketId: string, embedded: boolean) {
+  const q = useQuery<TicketDetail>({
+    queryKey: qk.ticket(ticketId),
+    queryFn: ({ signal }) => api.get<TicketDetail>(`/tickets/${ticketId}`, signal),
+  });
+  const { can } = usePermissions();
+  const { width } = useViewport();
+  const conversationId = q.data?.conversationId ?? null;
+  const placement: ConversationPlacement = conversationPlacement({
+    conversationId,
+    canView: can("conversations.view"),
+    embedded,
+    width,
+  });
+  return { q, conversationId, placement };
+}
+
+/** Go to the conversation in the inbox, where replying happens. */
+const openInInbox = (conversationId: string) => {
+  window.location.hash = `#/inbox?open=${encodeURIComponent(conversationId)}`;
+};
 
 interface Props {
   ticketId: string;
@@ -63,10 +90,11 @@ export function TicketDetailContent({
   onOpenConversation,
   embedded,
 }: ContentProps) {
-  const q = useQuery<TicketDetail>({
-    queryKey: qk.ticket(ticketId),
-    queryFn: ({ signal }) => api.get<TicketDetail>(`/tickets/${ticketId}`, signal),
-  });
+  const { q, placement } = useTicketConversation(ticketId, !!embedded);
+  // Narrow screens and the record sheet: the conversation is a tab here.
+  const [tab, setTab] = useState<"details" | "conversation">("details");
+  useEffect(() => setTab("details"), [ticketId]);
+  const showConversation = placement === "tab" && tab === "conversation";
 
   const addNote = useAddNote();
   const update = useUpdateTicket();
@@ -243,6 +271,43 @@ export function TicketDetailContent({
               </div>
             </div>
 
+            {placement === "tab" ? (
+              <div role="tablist" style={{ display: "flex", gap: 2, paddingInline: 14, borderBottom: "1px solid var(--line)", background: "var(--bg-1)" }}>
+                {(["details", "conversation"] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === k}
+                    onClick={() => setTab(k)}
+                    style={{
+                      padding: "10px 10px 9px",
+                      background: "transparent",
+                      border: 0,
+                      borderBottom: `2px solid ${tab === k ? "var(--accent)" : "transparent"}`,
+                      color: tab === k ? "var(--ink)" : "var(--ink-3)",
+                      fontSize: 12.5,
+                      fontWeight: tab === k ? 600 : 400,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {k === "details" ? tx("Details", "التفاصيل") : tx("Conversation", "المحادثة")}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {showConversation ? (
+              <TicketConversation
+                conversationId={t.conversationId!}
+                lang={lang}
+                onOpenInbox={() => {
+                  openInInbox(t.conversationId!);
+                  onClose();
+                }}
+              />
+            ) : (
+            <>
             {/* ── Scrollable body ──────────────────────────────────────── */}
             <div style={{ flex: 1, overflowY: "auto" }}>
               {isSupport ? (
@@ -279,7 +344,9 @@ export function TicketDetailContent({
                 </div>
               </Section>
 
-              {t.conversationId ? (
+              {/* The conversation itself is beside the ticket or under its tab;
+                  this button remains only where it cannot be shown. */}
+              {t.conversationId && placement === "none" ? (
                 <Section>
                   <button
                     type="button"
@@ -562,6 +629,8 @@ export function TicketDetailContent({
                 </button>
               )}
             </div>
+            </>
+            )}
           </>
         )}
     </>
@@ -569,6 +638,8 @@ export function TicketDetailContent({
 }
 
 export function TicketDetailDrawer({ ticketId, lang, onClose, onOpenConversation }: Props) {
+  const { q, conversationId, placement } = useTicketConversation(ticketId, false);
+  const tx = makeTx(lang);
   return (
     <div
       role="dialog"
@@ -584,6 +655,48 @@ export function TicketDetailDrawer({ ticketId, lang, onClose, onOpenConversation
         backdropFilter: "blur(2px)",
       }}
     >
+      {placement === "side" && conversationId ? (
+        <section
+          aria-label={tx("Conversation", "المحادثة")}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            // Beside the ticket, on the board's side of it in either direction.
+            order: lang === "ar" ? 1 : 0,
+            width: "min(480px, calc(100vw - 460px))",
+            height: "100%",
+            display: "flex",
+            flexDirection: "column",
+            background: "var(--bg)",
+            borderInline: "1px solid var(--line)",
+            boxShadow: "-12px 0 32px rgba(0,0,0,0.35)",
+          }}
+        >
+          <TicketConversation
+            conversationId={conversationId}
+            lang={lang}
+            header={
+              <div
+                style={{
+                  padding: "14px 16px",
+                  borderBottom: "1px solid var(--line)",
+                  background: "var(--bg-1)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{tx("Conversation", "المحادثة")}</span>
+                <ChannelChip tx={tx} channel={q.data?.channel} />
+              </div>
+            }
+            onOpenInbox={() => {
+              openInInbox(conversationId);
+              onClose();
+            }}
+          />
+        </section>
+      ) : null}
       <aside
         onClick={(e) => e.stopPropagation()}
         style={{
