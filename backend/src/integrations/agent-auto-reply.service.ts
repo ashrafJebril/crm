@@ -275,7 +275,7 @@ export class AgentAutoReplyService implements OnModuleInit {
         workspaceId,
         fresh as DeliverableConversation,
         text,
-        { from: "ai" },
+        { from: "ai", extra: { lMessageId: result.lMessageId } },
       );
     } catch (err) {
       this.logger.warn(`auto-reply not delivered for conversation ${conversationId}: ${err instanceof Error ? err.message : String(err)}`);

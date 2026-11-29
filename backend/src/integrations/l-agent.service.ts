@@ -141,7 +141,7 @@ export class LAgentService {
       /** Files the customer sent with this message; l reads them into text (voice → transcript). */
       attachments?: LAttachment[];
     },
-  ): Promise<{ answer: string; imageUrl?: string; media?: LMediaResult[] } | null> {
+  ): Promise<{ answer: string; imageUrl?: string; media?: LMediaResult[]; lMessageId: string | null } | null> {
     const baseUrl = process.env.L_API_URL;
     if (!baseUrl) return null;
 
@@ -186,7 +186,7 @@ export class LAgentService {
         this.logger.warn(`l returned ${res.status} for conversation ${opts.externalId}`);
         return null;
       }
-      const payload = (await res.json()) as { answer?: unknown; image_url?: unknown; media?: unknown };
+      const payload = (await res.json()) as { answer?: unknown; image_url?: unknown; media?: unknown; message_id?: unknown };
       if (typeof payload.answer !== "string" || payload.answer.length === 0) {
         this.logger.warn(`l returned no answer for conversation ${opts.externalId}`);
         return null;
@@ -201,7 +201,8 @@ export class LAgentService {
               handled: m.handled === true,
             }))
         : undefined;
-      return { answer: payload.answer, imageUrl, ...(media ? { media } : {}) };
+      const lMessageId = typeof payload.message_id === "string" ? payload.message_id : null;
+      return { answer: payload.answer, imageUrl, lMessageId, ...(media ? { media } : {}) };
     } catch (err) {
       this.logger.warn(
         `Could not reach l for conversation ${opts.externalId}: ` +

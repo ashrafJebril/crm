@@ -1797,6 +1797,8 @@ export class ZernioService {
     externalAttachment?: { url: string; type: "image" },
     /** SP-11: the member sending from the inbox (Message.sentById); none for AI replies. */
     actorId?: string,
+    /** The l answer behind an AI reply (Message.lMessageId); ignored for human sends. */
+    opts?: { lMessageId?: string | null },
   ) {
     const conv = await this.prisma.conversation.findFirst({
       where: { id: conversationId, workspaceId },
@@ -1871,6 +1873,7 @@ export class ZernioService {
         attach: mediaId ?? externalAttachment?.url ?? null,
         metaMessageId: id,
         ...(from === "human" ? sentByData(actorId) : {}),
+        ...(from === "ai" ? { lMessageId: opts?.lMessageId ?? null } : {}),
       },
     });
     await this.prisma.conversation.update({
@@ -3209,6 +3212,8 @@ export class ZernioService {
             undefined,
             "ai",
             image,
+            undefined,
+            { lMessageId: result.lMessageId },
           );
         } catch (err) {
           // l validates the image URL before it ever reaches us, but the
@@ -3229,6 +3234,8 @@ export class ZernioService {
             undefined,
             "ai",
             undefined,
+            undefined,
+            { lMessageId: result.lMessageId },
           );
         }
         // SP-28: meter the delivered AI reply once, by its stored Message row

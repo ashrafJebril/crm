@@ -35,12 +35,22 @@ describe("LAgentService.ask", () => {
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ answer: "here", citations: [], image_url: "https://example.com/pic.png" }),
+      json: async () => ({ answer: "here", citations: [], image_url: "https://example.com/pic.png", message_id: "m-1" }),
     });
 
     const result = await svc.ask("ws-1", { externalId: "c1", message: "show me" });
 
-    expect(result).toEqual({ answer: "here", imageUrl: "https://example.com/pic.png" });
+    expect(result).toEqual({ answer: "here", imageUrl: "https://example.com/pic.png", lMessageId: "m-1" });
+  });
+
+  it("gives a null lMessageId when message_id is not a string", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ answer: "here", citations: [], message_id: 42 }),
+    });
+    const result = await svc.ask("ws-1", { externalId: "c1", message: "hello" });
+    expect(result?.lMessageId).toBeNull();
   });
 
   it("omits imageUrl when l returns none", async () => {
@@ -52,7 +62,7 @@ describe("LAgentService.ask", () => {
 
     const result = await svc.ask("ws-1", { externalId: "c1", message: "hello" });
 
-    expect(result).toEqual({ answer: "here", imageUrl: undefined });
+    expect(result).toEqual({ answer: "here", imageUrl: undefined, lMessageId: null });
   });
 
   it("omits imageUrl when l returns null for it", async () => {
@@ -64,7 +74,7 @@ describe("LAgentService.ask", () => {
 
     const result = await svc.ask("ws-1", { externalId: "c1", message: "hello" });
 
-    expect(result).toEqual({ answer: "here", imageUrl: undefined });
+    expect(result).toEqual({ answer: "here", imageUrl: undefined, lMessageId: null });
   });
 
   it("still returns null when l gives no answer", async () => {

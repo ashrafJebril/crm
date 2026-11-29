@@ -315,6 +315,8 @@ model Message {
   t              String // display time, e.g. "10:42"
   body           String
   agent          String?
+  /// l's own id for this message, so a later flag can point back at it. Null when unknown.
+  lMessageId     String?
   attach         String?
   /// What the AI heard in a customer's voice note (from l). Null for anything else.
   transcript     String?

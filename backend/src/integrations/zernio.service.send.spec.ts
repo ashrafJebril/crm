@@ -62,6 +62,16 @@ describe("ZernioService.sendInDbConversation — text + attachment", () => {
     return { svc, client, prisma, media };
   };
 
+  it("stores l's message id on an AI message only", async () => {
+    const { svc, prisma } = build("facebook");
+    await svc.sendInDbConversation(workspaceId, "conv-db", "hi", undefined, undefined, "ai", undefined, undefined, { lMessageId: "m-4" });
+    expect(prisma.message.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ from: "ai", lMessageId: "m-4" }));
+    await svc.sendInDbConversation(workspaceId, "conv-db", "hi", undefined, undefined, "ai");
+    expect(prisma.message.create.mock.calls[1][0].data).toEqual(expect.objectContaining({ lMessageId: null }));
+    await svc.sendInDbConversation(workspaceId, "conv-db", "hi", undefined, undefined, "human", undefined, undefined, { lMessageId: "m-4" });
+    expect(prisma.message.create.mock.calls[2][0].data).not.toHaveProperty("lMessageId");
+  });
+
   it("splits image and caption into two sends on Instagram", async () => {
     const { svc, client } = build("instagram");
     await svc.sendInDbConversation(workspaceId, "conv-db", "هاد الشعار ؟", "media-1");

@@ -36,7 +36,7 @@ describe("LOutboundService.forwardReply", () => {
     fetchMock = jest.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ answer: "the agent replies", citations: [] }),
+      json: async () => ({ answer: "the agent replies", citations: [], message_id: "m-2" }),
     });
     global.fetch = fetchMock as any;
 
@@ -75,6 +75,18 @@ describe("LOutboundService.forwardReply", () => {
     });
   });
 
+  it("stores null lMessageId when l omits it", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ answer: "the agent replies", citations: [] }),
+    });
+    await svc.forwardReply("ws-1", "conv-1", "hello");
+    expect(prisma.message.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ lMessageId: null }) }),
+    );
+  });
+
   it("stores the agent's answer and nudges the inbox", async () => {
     await svc.forwardReply("ws-1", "conv-1", "hello");
 
@@ -85,6 +97,7 @@ describe("LOutboundService.forwardReply", () => {
           workspaceId: "ws-1",
           from: "ai",
           body: "the agent replies",
+          lMessageId: "m-2",
         }),
       }),
     );
