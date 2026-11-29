@@ -244,6 +244,8 @@ export interface SocialComment {
   at: string;     // human-readable like "2h"
   liked?: boolean;
   accountId?: string | null;
+  /** The comment this one replies to. Absent on a top-level comment. */
+  parentId?: string | null;
 }
 
 export interface SocialPost {

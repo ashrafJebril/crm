@@ -225,6 +225,8 @@ describe("ZernioService listComments (genuine per-post comment shape)", () => {
         likes: 3,
         at: "2026-01-01T00:00:00Z",
         accountId: "acc1",
+        // A top-level comment answers no other comment.
+        parentId: null,
       },
     ]);
   });
@@ -292,6 +294,20 @@ describe("ZernioService.listPostComments", () => {
     expect(client.listComments).not.toHaveBeenCalled();
     expect(rows).toEqual([
       expect.objectContaining({ id: "cmt1", postId: "native_1", platform: "facebook", accountId: "acc-own" }),
+    ]);
+  });
+
+  it("says which comment a reply answers", async () => {
+    client.getPostComments.mockResolvedValue([
+      { id: "cmt1", message: "question", from: { name: "Jane" } },
+      { id: "cmt2", message: "answer", from: { name: "Page" }, parentId: "cmt1" },
+    ]);
+
+    const rows = await svc.listPostComments("ws1", "facebook", "native_1");
+
+    expect(rows.map((r) => [r.id, r.parentId])).toEqual([
+      ["cmt1", null],
+      ["cmt2", "cmt1"],
     ]);
   });
 

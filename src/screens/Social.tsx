@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { Avatar } from "@/components/Avatar";
 import { CommentSkeleton, PostCardSkeleton } from "@/components/Skeleton";
 import { feedState, isFeedPending, type FeedState } from "./social/feedState";
+import { threadComments } from "./social/commentThreads";
 import { IMPORT_POLL_MS, type ImportStatusResponse } from "./social/importProgress";
 import { ImportBanner } from "./social/ImportBanner";
 import {
@@ -75,6 +76,8 @@ interface LiveFbComment {
   at: string;
   replyCount: number;
   accountId?: string | null;
+  /** The comment this one replies to; null on a top-level comment. */
+  parentId?: string | null;
 }
 
 /** One number in the insights column. */
@@ -561,6 +564,7 @@ function SocialImpl() {
       likes: c.likes,
       at: formatCompactDate(c.at),
       accountId: c.accountId,
+      parentId: c.parentId ?? null,
     }));
     setOverrides((prev) => {
       const existing = prev[baseSelected.id]?.comments;
@@ -677,19 +681,21 @@ function SocialImpl() {
   }, [feed]);
 
   /* ── Sorted comment view ──────────────────────────────────────────────── */
-  const sortedComments: SocialComment[] = useMemo(() => {
-    if (!selected) return [];
-    const list = [...selected.comments];
-    if (sortMode === "top") {
-      list.sort((a, b) => b.likes - a.likes);
-    }
-    // "new" preserves insertion order — newest comments are pushed at the end,
-    // so reverse to surface them first.
-    else {
-      list.reverse();
-    }
-    return list;
-  }, [selected, sortMode]);
+  // Threads, not a flat list: a reply sits under the comment it answers.
+  // Sorting a flat list put the page's own replies beside the comments they
+  // answered, as though they were new comments on the post.
+  const commentThreads = useMemo(
+    () => (selected ? threadComments(selected.comments, sortMode) : []),
+    [selected, sortMode],
+  );
+  const sortedComments: SocialComment[] = useMemo(
+    () => commentThreads.flatMap((t) => [t.comment, ...t.replies]),
+    [commentThreads],
+  );
+  const replyIds = useMemo(
+    () => new Set(commentThreads.flatMap((t) => t.replies.map((r) => r.id))),
+    [commentThreads],
+  );
 
   /* ── Mutations on local state ─────────────────────────────────────────── */
   function getCurrentComments(post: SocialPost): SocialComment[] {
@@ -735,6 +741,8 @@ function SocialImpl() {
       body,
       likes: 0,
       at: tx("now", "الآن"),
+      // A reply shows under its comment straight away, not at the end.
+      parentId: replyTo?.id ?? null,
     };
     const postId = selected.id;
     writeComments(postId, [...getCurrentComments(selected), newComment]);
@@ -1223,10 +1231,25 @@ function SocialImpl() {
                 ) : null}
                 {!(selectedIsLive && !commentsAreFresh) && sortedComments.map((c) => {
                   const cBody = isAr && c.bodyAr ? c.bodyAr : c.body;
+                  const isReply = replyIds.has(c.id);
                   return (
                     <div
                       key={c.id}
-                      style={{ display: "flex", gap: 10, alignItems: "flex-start" }}
+                      data-reply={isReply ? "true" : undefined}
+                      style={{
+                        display: "flex",
+                        gap: 10,
+                        alignItems: "flex-start",
+                        // A reply is indented under its comment, with a rule
+                        // down the side tying it to the thread.
+                        ...(isReply
+                          ? {
+                              marginInlineStart: 14,
+                              paddingInlineStart: 18,
+                              borderInlineStart: "2px solid var(--line-soft)",
+                            }
+                          : null),
+                      }}
                     >
                       <Avatar name={c.author} src={c.authorAvatar} color="200" size="sm" />
                       <div style={{ flex: 1, minWidth: 0 }}>

@@ -745,6 +745,9 @@ export class ZernioService {
           likes: c.likeCount ?? 0,
           at: c.createdTime ?? null,
           accountId,
+          // Set on a reply: the comment it answers. The screen nests the
+          // reply under that comment instead of listing it as a new one.
+          parentId: c.parentId ?? null,
         }));
     } catch (e) {
       this.log.warn(`Zernio getPostComments failed for post ${postId}: ${(e as Error).message}`);
