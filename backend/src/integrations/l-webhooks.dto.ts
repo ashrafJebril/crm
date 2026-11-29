@@ -20,6 +20,7 @@ export class LMessagePayloadDto {
   @IsString() @MinLength(1) userId!: string;
   @IsString() @MinLength(1) message!: string;
   @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsString() messageId?: string;
   @IsString() timestamp!: string; // ISO 8601
 }
 

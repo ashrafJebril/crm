@@ -172,7 +172,7 @@ export class LWebhooksService {
           minute: "2-digit",
         }),
         body: data.message,
-        ...(fromCustomer ? { from: "them" } : { from: "ai", agent: data.agentId }),
+        ...(fromCustomer ? { from: "them" } : { from: "ai", agent: data.agentId, lMessageId: data.messageId ?? null }),
         attach: data.imageUrl ?? null,
       },
     });

@@ -111,6 +111,22 @@ describe("LWebhooksService.handle message.received", () => {
     expect(usage.record).toHaveBeenCalled();
     expect(realtime.emitToWorkspace).not.toHaveBeenCalled();
   });
+
+  it("stores l's message id on the AI message", async () => {
+    const { svc, prisma } = build();
+
+    await svc.handle({ event: "message.created", data: { ...BASE_BODY, messageId: "m-1" } } as never);
+
+    expect(prisma.message.create.mock.calls[0][0].data.lMessageId).toBe("m-1");
+  });
+
+  it("stores null lMessageId when l omits it", async () => {
+    const { svc, prisma } = build();
+
+    await svc.handle({ event: "message.created", data: BASE_BODY } as never);
+
+    expect(prisma.message.create.mock.calls[0][0].data.lMessageId).toBeNull();
+  });
 });
 
 describe("LWebhooksService.shouldReply", () => {
