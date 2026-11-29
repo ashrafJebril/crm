@@ -211,3 +211,28 @@ describe("ConversationsService.update", () => {
     );
   });
 });
+
+describe("ConversationsService.get / listMessages: lMessageId reaches the Inbox", () => {
+  const aiMsg = { id: "m1", from: "ai", body: "hi", lMessageId: "l-1", agent: "kewy-ai", createdAt: new Date() };
+  const convRow = { id: "cv1", channel: "whatsapp", messages: [aiMsg], labels: [], adSource: null };
+  const realtime = { emitToWorkspace: jest.fn() };
+  const queue = { queueReply: jest.fn() };
+  it("get() serializes the AI message with lMessageId and loads messages without a column select", async () => {
+    const findFirst = jest.fn().mockResolvedValue(convRow);
+    const svc = new ConversationsService({ conversation: { findFirst } } as never, realtime as never, queue as never);
+    const res = await svc.get("ws1", "cv1");
+    expect(res.messages[0].lMessageId).toBe("l-1");
+    expect(findFirst.mock.calls[0][0].include.messages.select).toBeUndefined();
+  });
+  it("listMessages() returns full rows without a column select", async () => {
+    const findMany = jest.fn().mockResolvedValue([aiMsg]);
+    const svc = new ConversationsService(
+      { conversation: { findFirst: jest.fn().mockResolvedValue(convRow) }, message: { findMany } } as never,
+      realtime as never,
+      queue as never,
+    );
+    const rows = await svc.listMessages("ws1", "cv1");
+    expect(rows[0].lMessageId).toBe("l-1");
+    expect(findMany.mock.calls[0][0].select).toBeUndefined();
+  });
+});
