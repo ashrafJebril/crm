@@ -20,6 +20,11 @@ export function flagStatusLabel(status: Flag["status"], tx: Tx): string {
   }
 }
 
+/** After a flag changes, does its card still belong under the current filter? */
+export function keepAfterUpdate(flag: Flag, filter: "open" | "trained" | "dismissed" | "all"): boolean {
+  return filter === "all" || flag.status === filter;
+}
+
 /** Longest correct reply l accepts. */
 export const CORRECT_REPLY_MAX = 4000;
 /** Longest drafted rule l accepts. */

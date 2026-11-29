@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Flag } from "./trainingApi";
-import { flagStatusLabel, sortFlags } from "./trainingView";
+import { flagStatusLabel, keepAfterUpdate, sortFlags } from "./trainingView";
 
 const f = (id: string, status: Flag["status"], created_at: string): Flag => ({
   id, agent_id: "a", message_id: null, trace_id: null, customer_message: "q", ai_reply: "r", reason: null,
@@ -23,6 +23,18 @@ describe("sortFlags", () => {
     const input = [f("a", "trained", "2026-01-01T00:00:00Z"), f("b", "open", "2026-01-01T00:00:00Z")];
     sortFlags(input);
     expect(input.map((x) => x.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("keepAfterUpdate", () => {
+  it("keeps a card whose new status matches the filter, or any card under all", () => {
+    expect(keepAfterUpdate(f("a", "trained", "2026-01-01T00:00:00Z"), "trained")).toBe(true);
+    expect(keepAfterUpdate(f("a", "trained", "2026-01-01T00:00:00Z"), "all")).toBe(true);
+    expect(keepAfterUpdate(f("a", "dismissed", "2026-01-01T00:00:00Z"), "all")).toBe(true);
+  });
+  it("drops a card that no longer matches the filter", () => {
+    expect(keepAfterUpdate(f("a", "trained", "2026-01-01T00:00:00Z"), "open")).toBe(false);
+    expect(keepAfterUpdate(f("a", "dismissed", "2026-01-01T00:00:00Z"), "trained")).toBe(false);
   });
 });
 

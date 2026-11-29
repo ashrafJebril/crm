@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useFetch } from "@/api/useFetch";
 import { useAuth } from "@/auth/context";
 import { NO_PERMISSION_AR, NO_PERMISSION_EN, usePermissions } from "@/auth/usePermissions";
@@ -6,10 +6,10 @@ import { Toggle } from "@/components/Toggle";
 import type { Tx } from "@/lib/tx";
 import { formatWhen } from "@/screens/knowledge/knowledgeStatus";
 import { ErrorRow, inputStyle } from "@/screens/settings/form";
-import { dismissFlag, flagsPath, trainFlag, updateCorrection, type Flag, type FlagFilter, type FlagList } from "./trainingApi";
+import { dismissFlag, flagsPath, trainFlag, updateCorrection, type Correction, type Flag, type FlagFilter, type FlagList } from "./trainingApi";
 import { errorKey } from "../knowledge/knowledgeErrors";
 import { trainingErrorText } from "./trainingErrors";
-import { CORRECT_REPLY_MAX, RULE_MAX, flagStatusLabel, sortFlags } from "./trainingView";
+import { CORRECT_REPLY_MAX, RULE_MAX, flagStatusLabel, keepAfterUpdate, sortFlags } from "./trainingView";
 
 const FILTERS: { id: FlagFilter; en: string; ar: string }[] = [
   { id: "open", en: "Open", ar: "مفتوح" },
@@ -31,52 +31,32 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function FlagCard({
-  flag, tx, lang, timeZone, canEdit, onChange, onStale,
+/**
+ * The trained part of a card: correct reply, editable rule and on/off switch.
+ * The parent keys it by correction id + updated_at, so a new or server-changed
+ * correction starts a fresh draft (and typing is never overwritten mid-edit).
+ */
+function CorrectionBlock({
+  corr, tx, canEdit, onCorrection,
 }: {
-  flag: Flag;
+  corr: Correction;
   tx: Tx;
-  lang: "en" | "ar";
-  timeZone?: string;
   canEdit: boolean;
-  onChange: (f: Flag) => void;
-  onStale: () => void;
+  /** Merge a correction into the latest card state. */
+  onCorrection: (c: Correction) => void;
 }) {
-  const [reply, setReply] = useState("");
-  const [busy, setBusy] = useState<"train" | "dismiss" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const corr = flag.correction;
-  const [rule, setRule] = useState(corr?.rule ?? "");
+  const [rule, setRule] = useState(corr.rule);
   const [ruleBusy, setRuleBusy] = useState(false);
   const [toggleBusy, setToggleBusy] = useState(false);
-
-  function fail(e: unknown) {
-    setError(trainingErrorText(e, tx));
-    // Someone else already handled it: show the current state.
-    if (errorKey(e) === "training.flag_not_open") onStale();
-  }
-
-  async function run(kind: "train" | "dismiss") {
-    if (busy) return;
-    setBusy(kind);
-    setError(null);
-    try {
-      onChange(kind === "train" ? await trainFlag(flag.id, reply.trim()) : await dismissFlag(flag.id));
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(null);
-    }
-  }
+  const [error, setError] = useState<string | null>(null);
+  const ruleDirty = rule.trim() !== "" && rule.trim() !== corr.rule;
 
   async function saveRule() {
-    if (!corr || ruleBusy) return;
+    if (ruleBusy || toggleBusy) return;
     setRuleBusy(true);
     setError(null);
     try {
-      const next = await updateCorrection(corr.id, { rule: rule.trim() });
-      onChange({ ...flag, correction: next });
-      setRule(next.rule);
+      onCorrection(await updateCorrection(corr.id, { rule: rule.trim() }));
     } catch (e) {
       setError(trainingErrorText(e, tx));
     } finally {
@@ -85,23 +65,86 @@ function FlagCard({
   }
 
   async function setEnabled(enabled: boolean) {
-    if (!corr || toggleBusy) return;
+    if (toggleBusy || ruleBusy) return;
     setToggleBusy(true);
     setError(null);
-    onChange({ ...flag, correction: { ...corr, enabled } }); // optimistic
+    onCorrection({ ...corr, enabled }); // optimistic
     try {
-      const next = await updateCorrection(corr.id, { enabled });
-      onChange({ ...flag, correction: next });
+      onCorrection(await updateCorrection(corr.id, { enabled }));
     } catch (e) {
-      onChange({ ...flag, correction: corr }); // roll back
+      onCorrection(corr); // roll back
       setError(trainingErrorText(e, tx));
     } finally {
       setToggleBusy(false);
     }
   }
 
+  const ruleLabel = tx("Rule the AI follows", "القاعدة التي يتبعها الذكاء الاصطناعي");
+  return (
+    <>
+      <Field label={tx("Correct reply", "الرد الصحيح")}>{corr.correct_reply}</Field>
+      <div style={{ display: "grid", gap: 6 }}>
+        <div className="muted" style={{ fontSize: 11, fontWeight: 600 }}>{ruleLabel}</div>
+        {canEdit ? (
+          <>
+            <textarea
+              dir="auto"
+              style={area}
+              value={rule}
+              maxLength={RULE_MAX}
+              disabled={ruleBusy || toggleBusy}
+              aria-label={ruleLabel}
+              onChange={(e) => setRule(e.target.value)}
+            />
+            <div>
+              <button type="button" className="btn sm" disabled={!ruleDirty || ruleBusy || toggleBusy} onClick={saveRule}>
+                {tx("Save rule", "حفظ القاعدة")}
+              </button>
+            </div>
+          </>
+        ) : (
+          <div dir="auto" style={text}>{corr.rule}</div>
+        )}
+        <Toggle on={corr.enabled} disabled={!canEdit || toggleBusy || ruleBusy} label={tx("Apply this correction", "تطبيق هذا التصحيح")} onChange={setEnabled} />
+      </div>
+      <ErrorRow message={error} />
+    </>
+  );
+}
+
+function FlagCard({
+  flag, tx, lang, timeZone, canEdit, onChange, onCorrection, onStale,
+}: {
+  flag: Flag;
+  tx: Tx;
+  lang: "en" | "ar";
+  timeZone?: string;
+  canEdit: boolean;
+  onChange: (f: Flag) => void;
+  onCorrection: (flagId: string, c: Correction) => void;
+  onStale: () => void;
+}) {
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState<"train" | "dismiss" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const corr = flag.correction;
+
+  async function run(kind: "train" | "dismiss") {
+    if (busy) return;
+    setBusy(kind);
+    setError(null);
+    try {
+      onChange(kind === "train" ? await trainFlag(flag.id, reply.trim()) : await dismissFlag(flag.id));
+    } catch (e) {
+      setError(trainingErrorText(e, tx));
+      // Someone else already handled it: show the current state.
+      if (errorKey(e) === "training.flag_not_open") onStale();
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const trimmed = reply.trim();
-  const ruleDirty = !!corr && rule.trim() !== "" && rule.trim() !== corr.rule;
 
   return (
     <div style={cardStyle} data-flag-id={flag.id}>
@@ -142,38 +185,13 @@ function FlagCard({
       )}
 
       {corr && (
-        <>
-          <Field label={tx("Correct reply", "الرد الصحيح")}>{corr.correct_reply}</Field>
-          <div style={{ display: "grid", gap: 6 }}>
-            <div className="muted" style={{ fontSize: 11, fontWeight: 600 }}>{tx("Rule the AI follows", "القاعدة التي يتبعها الذكاء الاصطناعي")}</div>
-            {canEdit ? (
-              <>
-                <textarea
-                  dir="auto"
-                  style={area}
-                  value={rule}
-                  maxLength={RULE_MAX}
-                  disabled={ruleBusy}
-                  aria-label={tx("Rule the AI follows", "القاعدة التي يتبعها الذكاء الاصطناعي")}
-                  onChange={(e) => setRule(e.target.value)}
-                />
-                <div>
-                  <button type="button" className="btn sm" disabled={!ruleDirty || ruleBusy} onClick={saveRule}>
-                    {tx("Save rule", "حفظ القاعدة")}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div dir="auto" style={text}>{corr.rule}</div>
-            )}
-            <Toggle
-              on={corr.enabled}
-              disabled={!canEdit || toggleBusy}
-              label={tx("Apply this correction", "تطبيق هذا التصحيح")}
-              onChange={setEnabled}
-            />
-          </div>
-        </>
+        <CorrectionBlock
+          key={`${corr.id}:${corr.updated_at}`}
+          corr={corr}
+          tx={tx}
+          canEdit={canEdit}
+          onCorrection={(c) => onCorrection(flag.id, c)}
+        />
       )}
       <ErrorRow message={error} />
     </div>
@@ -191,6 +209,8 @@ export function TrainingPage({ tx, lang }: { tx: Tx; lang: "en" | "ar" }) {
   const { activeWorkspace } = useAuth();
   const timeZone = activeWorkspace?.timezone ?? undefined;
   const [filter, setFilter] = useState<FlagFilter>("open");
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
   const canView = can("knowledge.view");
   const q = useFetch<FlagList>(canView ? flagsPath(filter) : null);
   const flags = useMemo(() => sortFlags(q.data?.flags ?? []), [q.data]);
@@ -204,13 +224,19 @@ export function TrainingPage({ tx, lang }: { tx: Tx; lang: "en" | "ar" }) {
   }
   const canEdit = can("knowledge.update");
 
-  // Swap one card for the server's version; no refetch. Under "open" a handled flag leaves the list.
+  // Swap one card for the server's version; no refetch. A flag that no longer
+  // matches the filter (read at call time: a request may outlive a filter change) leaves the list.
   function replace(next: Flag) {
     q.setData((prev) => {
       if (!prev) return prev;
-      const keep = filter === "all" || next.status === filter;
+      const keep = keepAfterUpdate(next, filterRef.current);
       return { ...prev, flags: keep ? prev.flags.map((f) => (f.id === next.id ? next : f)) : prev.flags.filter((f) => f.id !== next.id) };
     });
+  }
+
+  // Merge a correction into the card as it is now, not as it was when the request began.
+  function patchCorrection(flagId: string, c: Correction) {
+    q.setData((prev) => (prev ? { ...prev, flags: prev.flags.map((f) => (f.id === flagId ? { ...f, correction: c } : f)) } : prev));
   }
 
   return (
@@ -242,7 +268,7 @@ export function TrainingPage({ tx, lang }: { tx: Tx; lang: "en" | "ar" }) {
         <div className="muted" style={{ fontSize: 13 }}>{tx("Nothing here.", "لا يوجد شيء هنا.")}</div>
       )}
       {flags.map((f) => (
-        <FlagCard key={f.id} flag={f} tx={tx} lang={lang} timeZone={timeZone} canEdit={canEdit} onChange={replace} onStale={() => void q.refetch()} />
+        <FlagCard key={f.id} flag={f} tx={tx} lang={lang} timeZone={timeZone} canEdit={canEdit} onChange={replace} onCorrection={patchCorrection} onStale={() => void q.refetch()} />
       ))}
     </div>
   );
