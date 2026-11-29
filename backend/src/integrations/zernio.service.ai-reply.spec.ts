@@ -100,6 +100,8 @@ describe("ZernioService — l agent auto-reply on inbound social messages", () =
       undefined,
       "ai",
       undefined,
+      undefined,
+      { lMessageId: undefined },
     );
   });
 
@@ -295,7 +297,24 @@ describe("ZernioService — l agent auto-reply on inbound social messages", () =
       undefined,
       "ai",
       { url: "https://cdn.example.com/pic.png", type: "image" },
+      undefined,
+      { lMessageId: undefined },
     );
+  });
+
+  it("passes l's message id to the send, including on the text-only retry", async () => {
+    const ask = jest
+      .fn()
+      .mockResolvedValue({ answer: "here's one", imageUrl: "https://cdn.example.com/pic.png", lMessageId: "m-4" });
+    const { svc, send } = build({ id: CONV, aiEnabled: true, channel: "facebook" }, ask);
+    send.mockRejectedValueOnce(new Error("bad image")).mockResolvedValueOnce({ ok: true });
+
+    await svc.handleEvent(inbound as never);
+    await settle();
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((send.mock.calls as unknown[][])[0][8]).toEqual({ lMessageId: "m-4" });
+    expect((send.mock.calls as unknown[][])[1][8]).toEqual({ lMessageId: "m-4" });
   });
 
   it("retries text-only when the channel rejects the image, so the customer still gets the answer", async () => {
@@ -322,6 +341,8 @@ describe("ZernioService — l agent auto-reply on inbound social messages", () =
       undefined,
       "ai",
       { url: "https://cdn.example.com/pic.png", type: "image" },
+      undefined,
+      { lMessageId: undefined },
     );
     expect(send).toHaveBeenNthCalledWith(
       2,
@@ -332,6 +353,8 @@ describe("ZernioService — l agent auto-reply on inbound social messages", () =
       undefined,
       "ai",
       undefined,
+      undefined,
+      { lMessageId: undefined },
     );
   });
 });
@@ -378,14 +401,14 @@ describe("agent reply drops an unapproved CRM photo but keeps the text", () => {
 
   const textOnly = (send: jest.SpyInstance) => {
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", undefined);
+    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", undefined, undefined, { lMessageId: undefined });
   };
 
   it("our public-token URL for an approved photo is sent with the image", async () => {
     const url = `https://crm.example.test/api/media/p1/public?token=${TOKEN}`;
     const { send } = await run(url, [photo("p1")]);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", { url, type: "image" });
+    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", { url, type: "image" }, undefined, { lMessageId: undefined });
   });
 
   it("the same photo hidden: one text-only send and a log line with the id, never the token", async () => {
@@ -413,7 +436,7 @@ describe("agent reply drops an unapproved CRM photo but keeps the text", () => {
   it("an external URL is sent as today", async () => {
     const url = "https://example.com/x.jpg";
     const { send } = await run(url, []);
-    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", { url, type: "image" });
+    expect(send).toHaveBeenCalledWith(WS, CONV, "here's the menu", undefined, undefined, "ai", { url, type: "image" }, undefined, { lMessageId: undefined });
   });
 
   it("a failing approval lookup drops the image, never the answer", async () => {

@@ -40,7 +40,7 @@ function world(opts: { kind?: "telegram" | "webchat"; conv?: Record<string, unkn
   };
   registry.register(telegram);
   registry.register(native);
-  const lAgent = { enabled: true, ask: jest.fn(async () => ({ answer: "Hello! How can I help?" }) as { answer: string; imageUrl?: string } | null) };
+  const lAgent = { enabled: true, ask: jest.fn(async () => ({ answer: "Hello! How can I help?" }) as { answer: string; imageUrl?: string; lMessageId?: string | null } | null) };
   const gate = new AgentReplyGate(prisma);
   const paymentLock = { isLocked: jest.fn(async () => false) };
   const sink = new InboundSinkService(prisma, realtime as never, { onInboundMessage: jest.fn() } as never, undefined, { onInbound: jest.fn() } as never);
@@ -164,6 +164,14 @@ describe("AgentAutoReplyService (SP-22 Task 2)", () => {
     await inbound(w, "menu?", "tg:ch1:img");
     expect(await w.svc.last).toBe("sent");
     expect((w.telegram.sendText.mock.calls[1] as unknown[])[2]).toBe("Here is our menu.");
+  });
+
+  it("keeps l's message id on the stored AI message", async () => {
+    const w = world();
+    w.lAgent.ask.mockResolvedValueOnce({ answer: "Hello! How can I help?", lMessageId: "m-3" });
+    await inbound(w);
+    expect(await w.svc.last).toBe("sent");
+    expect(aiMessages(w)[0]).toEqual(expect.objectContaining({ lMessageId: "m-3" }));
   });
 
   it("opted-out contact still gets a reply to their own message", async () => {

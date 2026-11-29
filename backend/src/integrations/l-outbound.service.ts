@@ -77,6 +77,7 @@ export class LOutboundService {
         t,
         body: result.answer,
         attach: result.imageUrl ?? null,
+        lMessageId: result.lMessageId,
       },
     });
     await this.prisma.conversation.update({
