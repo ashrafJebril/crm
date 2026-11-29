@@ -102,7 +102,7 @@ const waiting = (r: Row): WaitingConversationRow => ({
   id: String(r.id),
   contactName: String(r.contactName ?? ""),
   channel: String(r.channel ?? ""),
-  waitingSince: iso(r.waitingSince) as string,
+  waitingSince: iso(r.waitingSince),
   assigneeId: str(r.assigneeId),
   escalated: !!r.escalated,
 });
@@ -199,7 +199,7 @@ export class HomeService {
     const skip = <T>(s: Section<T>) => Promise.resolve(s);
 
     const [waitingS, lateS, unassignedS, dayFollowS, dayBookS, dayTicketS, awayS, day1S] = await Promise.all([
-      canConv ? sec("home.waiting", async (tx) => q(tx, waitingConversationsSql(ws, me, scope))) : skip<Row[]>(forbidden),
+      canConv ? sec("home.waiting", async (tx) => q(tx, waitingConversationsSql(ws, scope))) : skip<Row[]>(forbidden),
       canTickets || canContacts
         ? sec("home.lateFollowUps", async (tx) => q(tx, lateFollowUpsSql(ws, me, days, canTickets, canContacts)))
         : skip<Row[]>(forbidden),

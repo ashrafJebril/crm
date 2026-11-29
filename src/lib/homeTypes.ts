@@ -10,8 +10,9 @@ export interface WaitingConversationRow {
   id: string;
   contactName: string;
   channel: string;
-  /** The first customer message since the last reply. */
-  waitingSince: string;
+  /** The first customer message since the last reply; null when the last
+   *  message is ours. */
+  waitingSince: string | null;
   assigneeId: string | null;
   escalated: boolean;
 }

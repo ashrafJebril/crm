@@ -142,13 +142,18 @@ d("working home SQL against Postgres", () => {
 
   const home = (key: string): Promise<HomeDto> => svc.home(ws, { userId: ids[key] }, NOW);
 
-  it("waiting conversations are unanswered, visible and need a person", async () => {
+  it("open conversations are every open one, unanswered first", async () => {
     const sami = ok((await home("sami")).needsPerson.waitingConversations);
-    // sami-ai (AI on, not paused, not escalated), pending, closed and staff-last are out;
-    // the paused one is in, waiting since the customer's message after the takeover.
-    expect(sami.items.map((r) => r.id)).toEqual([ids["sami-wait"], ids["sami-paused"], ids["sami-esc"]]);
-    expect(sami.total).toBe(3);
+    // Pending and closed are out. The unanswered come first, longest wait
+    // first, the AI-handled one among them; then the answered, latest reply first.
+    expect(sami.items.map((r) => r.id)).toEqual(
+      ["sami-wait", "sami-paused", "sami-ai", "sami-esc", "sami-staff", "sami-res"].map((k) => ids[k]),
+    );
+    expect(sami.total).toBe(6);
+    // Waiting since the customer's message after the takeover.
     expect(sami.items[1].waitingSince).toBe(ago(150).toISOString());
+    // We wrote last: no one is waiting.
+    expect(sami.items[4].waitingSince).toBeNull();
   });
 
   it("home lists only permitted records", async () => {
@@ -160,7 +165,10 @@ d("working home SQL against Postgres", () => {
     expect(ok(sami.needsPerson.lateFollowUps).items.map((f) => f.title)).toEqual(["late"]);
 
     const owner = await home("owner");
-    expect(ok(owner.needsPerson.waitingConversations).items.map((r) => r.id)).toEqual([ids.unassigned]);
+    // The owner sees everyone's open conversations, not only the unassigned one.
+    expect(ok(owner.needsPerson.waitingConversations).items.map((r) => r.id)).toEqual(
+      ["unassigned", "badr", "sami-wait", "sami-paused", "sami-ai", "sami-esc", "sami-staff", "badr-res", "sami-res"].map((k) => ids[k]),
+    );
     expect(ok(owner.needsPerson.unassignedTickets).items.map((t) => t.id)).toEqual([ids.ticket]);
     expect(ok(owner.today.bookings).map((b) => b.id)).toEqual([ids.booking]);
     expect(JSON.stringify(owner)).not.toContain(ids.foreign);

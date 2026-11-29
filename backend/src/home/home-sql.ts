@@ -20,7 +20,7 @@ export const HOME_LIST_CAP = 10;
 export const HOME_DAY_CAP = 50;
 /** At most this many "while you were away" conversation rows. */
 export const HOME_AWAY_ROWS = 5;
-/** Conversation statuses that never "need a person". */
+/** Conversation statuses that are not open. */
 export const NOT_WAITING_STATUSES = ["resolved", "closed", "spam", "pending_customer"] as const;
 
 /** Today's and tomorrow's local bounds, as instants. */
@@ -44,13 +44,17 @@ const dayCase = (col: Prisma.Sql, d: HomeDays) =>
   Prisma.sql`CASE WHEN ${col} < ${utcTimestampSql(d.tomorrowStart)} THEN 'today' ELSE 'tomorrow' END`;
 
 /**
- * Waiting conversations: visible, not resolved/closed/spam/pending_customer,
- * mine or unassigned, the AI off, escalated or paused (a staff takeover:
- * controller ruling on Task 3), and the latest message is the
- * customer's. `waitingSince` = the first customer message after the last
- * reply. Oldest first; `total` counts them all.
+ * Open conversations: every one the viewer may see that is not
+ * resolved/closed/spam/pending_customer — whoever it is assigned to, whether
+ * or not the AI is answering it, and whoever wrote last. (It used to list
+ * only the ones a person had to answer, so a workspace with open
+ * conversations read "No one is waiting".)
+ *
+ * `waitingSince` = the first customer message after the last reply, or NULL
+ * when the last message is ours. The unanswered ones come first, longest wait
+ * first; then the answered ones, latest reply first. `total` counts them all.
  */
-export function waitingConversationsSql(ws: string, me: string, scope: ConversationScope): Prisma.Sql {
+export function waitingConversationsSql(ws: string, scope: ConversationScope): Prisma.Sql {
   const statuses = Prisma.join(NOT_WAITING_STATUSES.map((s) => Prisma.sql`${s}`));
   return Prisma.sql`/* home:waitingConversations */
     WITH base AS (
@@ -59,8 +63,6 @@ export function waitingConversationsSql(ws: string, me: string, scope: Conversat
       FROM "Conversation" c
       WHERE c."workspaceId" = ${ws}
         AND c."status" NOT IN (${statuses})
-        AND (c."aiEnabled" = FALSE OR c."escalated" = TRUE OR c."aiPausedAt" IS NOT NULL)
-        AND (c."assigneeId" = ${me} OR c."assigneeId" IS NULL)
         ${conversationScopeSql(scope, "c")}
     ),
     w AS (
@@ -74,8 +76,7 @@ export function waitingConversationsSql(ws: string, me: string, scope: Conversat
     SELECT w."id", ct."name" AS "contactName", w."channel", w."waitingSince", w."assigneeId", w."escalated",
       (COUNT(*) OVER ())::int AS "total"
     FROM w LEFT JOIN "Contact" ct ON ct."id" = w."contactId"
-    WHERE w."waitingSince" IS NOT NULL
-    ORDER BY w."waitingSince" ASC, w."id" ASC
+    ORDER BY w."waitingSince" ASC NULLS LAST, w."lastReplyAt" DESC NULLS LAST, w."id" ASC
     LIMIT ${raw(String(HOME_LIST_CAP))}`;
 }
 

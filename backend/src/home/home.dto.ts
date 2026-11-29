@@ -13,8 +13,9 @@ export interface WaitingConversationRow {
   id: string;
   contactName: string;
   channel: string;
-  /** The first customer message since the last reply (the unanswered run's start). */
-  waitingSince: string;
+  /** The first customer message since the last reply (the unanswered run's
+   *  start); null when the last message is ours, so no one is waiting. */
+  waitingSince: string | null;
   assigneeId: string | null;
   escalated: boolean;
 }

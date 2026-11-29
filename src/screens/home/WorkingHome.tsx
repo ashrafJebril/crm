@@ -151,7 +151,8 @@ export function WorkingHome({ home, loading, tx, lang }: Props) {
       open={{ kind: "conversation", id: r.id }}
       title={<bdi>{r.contactName || tx("Unknown contact", "جهة اتصال غير معروفة")}</bdi>}
       badge={r.escalated ? <Badge kind="bad">{tx("Escalated", "مصعّدة")}</Badge> : r.assigneeId === null ? <Badge>{tx("Unassigned", "غير مُسندة")}</Badge> : undefined}
-      meta={<bdi>{waitingSinceWords(r.waitingSince, now, lang)}</bdi>}
+      // How long the customer has waited; "Replied" when the last message is ours.
+      meta={r.waitingSince ? <bdi>{waitingSinceWords(r.waitingSince, now, lang)}</bdi> : tx("Replied", "تم الرد")}
     />
   );
   const followRow = (r: HomeFollowUpRow, withDay: boolean) => (
@@ -226,11 +227,11 @@ export function WorkingHome({ home, loading, tx, lang }: Props) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
             {sectionView(n.waitingConversations) !== "hidden" && (
               <Panel
-                title={tx("Waiting conversations", "محادثات بانتظار رد")}
+                title={tx("Open conversations", "المحادثات المفتوحة")}
                 total={n.waitingConversations.status === "ok" ? n.waitingConversations.data.total : undefined}
                 more={{ href: "#/inbox", label: tx("Open inbox", "فتح صندوق الوارد") }}
               >
-                {listBody(n.waitingConversations, tx, tx("No one is waiting", "لا أحد بانتظار رد"), waitingRow)}
+                {listBody(n.waitingConversations, tx, tx("No open conversations", "لا توجد محادثات مفتوحة"), waitingRow)}
               </Panel>
             )}
             {sectionView(n.lateFollowUps) !== "hidden" && (

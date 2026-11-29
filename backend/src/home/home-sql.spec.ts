@@ -12,7 +12,7 @@ const now = new Date("2026-11-10T09:00:00Z");
 const scope = { assigneeId: "u1" };
 
 const statements: [string, Prisma.Sql][] = [
-  ["waitingConversations", sql.waitingConversationsSql("ws1", "u1", scope)],
+  ["waitingConversations", sql.waitingConversationsSql("ws1", scope)],
   ["lateFollowUps", sql.lateFollowUpsSql("ws1", "u1", days, true, true)],
   ["unassignedTickets", sql.unassignedTicketsSql("ws1", true)],
   ["unassignedTickets", sql.unassignedTicketsSql("ws1", false)],

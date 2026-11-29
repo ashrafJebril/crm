@@ -174,10 +174,10 @@ describe("HomeService", () => {
       // (The schema check reads information_schema only.)
       if (tagOf(sql) !== "?" && tagOf(sql) !== "schema") expect(sql.values).toContain(WS);
     }
-    // Waiting = mine or unassigned.
+    // Open conversations are not narrowed to mine or unassigned: only the
+    // viewer's visibility (checked above) limits them.
     const w = hidden.queried.find((s) => tagOf(s) === "waitingConversations")!;
-    expect(text(w)).toContain('(c."assigneeId" = ? OR c."assigneeId" IS NULL)');
-    expect(w.values).toContain(ME);
+    expect(text(w)).not.toContain('c."assigneeId" IS NULL');
 
     // Without tickets.view: no ticket lists, ticket-linked follow-ups hidden, no auto-ticket count.
     const noTickets = build({ perms: ALL.filter((p) => p !== "tickets.view") });
@@ -234,7 +234,7 @@ describe("HomeService", () => {
     expect(r7.day1).toEqual({ show: false, steps: [], canDismiss: true });
   });
 
-  it("waiting conversations are unanswered, visible and need a person", async () => {
+  it("open conversations are every open one, unanswered first", async () => {
     const b = build();
     await b.svc.home(WS, { userId: ME }, NOW);
     const t = text(b.queried.find((s) => tagOf(s) === "waitingConversations")!);
@@ -243,14 +243,14 @@ describe("HomeService", () => {
       expect.arrayContaining(["resolved", "closed", "spam", "pending_customer"]),
     );
     expect(t).toContain('c."status" NOT IN (');
-    // AI-handled and not escalated: excluded.
-    // AI-handled, not escalated, not paused: excluded; paused (staff took over): included.
-    expect(t).toContain('(c."aiEnabled" = FALSE OR c."escalated" = TRUE OR c."aiPausedAt" IS NOT NULL)');
-    // Latest message is the customer's: a customer message after the last reply.
+    // The ones the AI is answering are in too.
+    expect(t).not.toContain('c."aiEnabled"');
+    // Waiting since: a customer message after the last reply.
     expect(t).toContain(`m."from" = 'them'`);
     expect(t).toContain(`m."createdAt" > COALESCE(b."lastReplyAt", '-infinity'::timestamp)`);
-    // Oldest first.
-    expect(t).toContain('ORDER BY w."waitingSince" ASC');
+    // Answered ones are listed too, after the unanswered (longest wait first).
+    expect(t).not.toContain('w."waitingSince" IS NOT NULL');
+    expect(t).toContain('ORDER BY w."waitingSince" ASC NULLS LAST, w."lastReplyAt" DESC NULLS LAST');
   });
 
   it("today and tomorrow use local days", async () => {
