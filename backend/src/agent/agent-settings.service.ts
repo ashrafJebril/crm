@@ -42,6 +42,7 @@ type Row = {
   hoursMode: string;
   schedule: unknown;
   excludedTagIds: string[];
+  answerAll?: boolean;
   stoppedAt: Date | null;
   stoppedReason: string | null;
   stoppedById: string | null;
@@ -125,6 +126,7 @@ export class AgentSettingsService {
       schedule: scheduleOrNull(row.schedule),
       excludedTags: row.excludedTagIds.map((id) => ({ id, name: byId.get(id) as string })),
       droppedTagIds,
+      answerAll: row.answerAll === true,
       stopped: row.stoppedAt
         ? {
             at: row.stoppedAt.toISOString(),
@@ -191,8 +193,13 @@ export class AgentSettingsService {
       data.excludedTagIds = ids;
     }
 
+    if (dto.answerAll !== undefined) data.answerAll = dto.answerAll;
+    const turningOnAnswerAll = dto.answerAll === true && row.answerAll !== true;
+
     const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { lWorkspaceId: true } });
-    const linked = Boolean(ws?.lWorkspaceId) && Boolean(this.agentSetup);
+    // Only the persona cards change the l prompt; the answer-all switch alone publishes nothing.
+    const changesPrompt = Boolean(dto.identity || dto.hours || dto.audience);
+    const linked = Boolean(ws?.lWorkspaceId) && Boolean(this.agentSetup) && changesPrompt;
     const won = await this.prisma.agentSettings.updateMany({
       where: { workspaceId, version: row.version },
       data: { ...data, ...(linked ? { publishState: "pending" } : {}), version: { increment: 1 } },
@@ -202,6 +209,14 @@ export class AgentSettingsService {
       throw agentError("agent.version_conflict", { current: now?.version ?? row.version });
     }
     invalidateAgentGate(workspaceId);
+    if (turningOnAnswerAll) {
+      // Every current conversation the AI isn't on yet, except those handed to
+      // a person. A paused one (a human replied) stays paused until resumed.
+      await this.prisma.conversation.updateMany({
+        where: { workspaceId, aiEnabled: false, escalated: false },
+        data: { aiEnabled: true },
+      });
+    }
     if (linked) void this.publishQuietly(workspaceId);
     return this.get(workspaceId);
   }

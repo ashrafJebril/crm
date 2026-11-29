@@ -1,3 +1,4 @@
+import { aiOnForNewConversation } from "../agent/answer-all";
 import { ForbiddenException, Injectable, Logger, Optional } from "@nestjs/common";
 import { UsageService } from "../billing/usage.service";
 import * as crypto from "node:crypto";
@@ -139,6 +140,7 @@ export class LWebhooksService {
     } else {
       conversation = await this.prisma.conversation.create({
         data: {
+          aiEnabled: await aiOnForNewConversation(this.prisma, workspace.id),
           contactId: contact.id,
           workspaceId: workspace.id,
           channel: "l",
@@ -170,7 +172,7 @@ export class LWebhooksService {
           minute: "2-digit",
         }),
         body: data.message,
-        ...(fromCustomer ? { from: "them" } : { from: "ai", agent: data.agentId }),
+        ...(fromCustomer ? { from: "them" } : { from: "ai", agent: data.agentId, lMessageId: data.messageId ?? null }),
         attach: data.imageUrl ?? null,
       },
     });

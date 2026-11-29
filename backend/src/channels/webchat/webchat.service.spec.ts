@@ -96,6 +96,19 @@ describe("agent reply reaches visitor room", () => {
     expect(b.realtime.emitToWidgetVisitor).not.toHaveBeenCalled();
   });
 
+  it("the native transport shows and clears the agent's typing bubble for that visitor only", async () => {
+    const b = build();
+    const t = b.transports.get("native")!;
+    const conv = { id: "c", workspaceId: "ws1", channel: "webchat", channelId: "W1", externalId: null, contactId: "k", contact: { id: "k", externalId: "V".repeat(22), phone: null, name: "v" } };
+    b.realtime.emitToWidgetVisitor.mockClear();
+    await t.typing!(b.prisma.db.channel[0], conv, true);
+    await t.typing!(b.prisma.db.channel[0], conv, false);
+    expect(b.realtime.emitToWidgetVisitor.mock.calls).toEqual([
+      ["W1", "V".repeat(22), "widget.typing", { on: true }],
+      ["W1", "V".repeat(22), "widget.typing", { on: false }],
+    ]);
+  });
+
   it("the native transport refuses a conversation with no visitor id", async () => {
     const b = build();
     const t = b.transports.get("native")!;

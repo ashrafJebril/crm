@@ -1,9 +1,10 @@
+import type { Channel } from "@prisma/client";
 import { Injectable, Logger, OnModuleInit, Optional } from "@nestjs/common";
 import { UsageService } from "../billing/usage.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
 import { ChannelResolver } from "../channels/channel-resolver.service";
-import { ChannelTransportRegistry } from "../channels/channel-transport";
+import { ChannelTransportRegistry, type ChannelTransport, type TransportConversation } from "../channels/channel-transport";
 import { InboundSinkService } from "../channels/inbound-sink.service";
 import { deliverViaTransport, type DeliverableConversation } from "../channels/deliver-via-transport";
 import { PaymentLockService } from "../billing/payment-lock.service";
@@ -159,6 +160,66 @@ export class AgentAutoReplyService implements OnModuleInit {
     return Boolean(conv.aiEnabled) && !conv.aiPausedAt && !conv.escalated;
   }
 
+  /** Telegram shows "typing…" ~5 s, so it is re-sent every 4 s. */
+  static readonly TYPING_REFRESH_MS = 4_000;
+  /** Never longer than a slow l turn plus a little. */
+  static readonly TYPING_MAX_MS = 75_000;
+
+  /**
+   * Shows "typing…" on the conversation's own channel (Telegram: chat action;
+   * web chat: a "…" bubble) until the returned stop() is awaited, which also
+   * clears it and waits for any call still in flight, so nothing lands after
+   * the reply. Best effort: never throws, and a channel without `typing` is a
+   * no-op.
+   */
+  private startTyping(workspaceId: string, conv: DeliverableConversation): () => Promise<void> {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let shown = false;
+    let inFlight: Promise<void> = Promise.resolve();
+    let target: { channel: Channel; transport: ChannelTransport; to: TransportConversation } | null = null;
+    const startedAt = Date.now();
+    const call = (on: boolean) => {
+      if (!target?.transport.typing) return Promise.resolve();
+      const { channel, transport, to } = target;
+      inFlight = Promise.resolve()
+        .then(() => transport.typing!(channel, to, on))
+        .then(() => undefined, () => undefined);
+      return inFlight;
+    };
+    const tick = async (): Promise<void> => {
+      if (stopped) return;
+      if (!target) {
+        try {
+          const channel = await this.channels.forSend(workspaceId, conv);
+          const transport = this.transports.get(channel.provider);
+          if (!transport?.typing) return;
+          target = {
+            channel,
+            transport,
+            to: { id: conv.id, workspaceId, channel: conv.channel, channelId: channel.id, externalId: conv.externalId, contactId: conv.contactId, contact: conv.contact ?? null },
+          };
+        } catch {
+          return;
+        }
+      }
+      if (stopped) return;
+      shown = true;
+      await call(true);
+      if (stopped || Date.now() - startedAt >= AgentAutoReplyService.TYPING_MAX_MS) return;
+      timer = setTimeout(() => void tick(), AgentAutoReplyService.TYPING_REFRESH_MS);
+      timer.unref?.();
+    };
+    const first = tick();
+    return async () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      await first;
+      await inFlight;
+      if (shown) await call(false);
+    };
+  }
+
   async run(workspaceId: string, conversationId: string, inboundText: string): Promise<Outcome> {
     if (!this.lAgent.enabled) return "l_disabled";
     const conv = await this.load(workspaceId, conversationId);
@@ -175,7 +236,14 @@ export class AgentAutoReplyService implements OnModuleInit {
       return "channel_unavailable";
     }
 
-    const result = await this.lAgent.ask(workspaceId, { externalId: conv.id, message: inboundText });
+    // "typing…" for the customer while l thinks; cleared before the reply.
+    const stopTyping = this.startTyping(workspaceId, conv);
+    let result: Awaited<ReturnType<LAgentService["ask"]>>;
+    try {
+      result = await this.lAgent.ask(workspaceId, { externalId: conv.id, message: inboundText });
+    } finally {
+      await stopTyping();
+    }
     if (!result) return "no_answer";
     const answer = validateAgentAnswer({ answer: result.answer, image_url: result.imageUrl });
     if (!answer) return "invalid_answer";
@@ -207,7 +275,7 @@ export class AgentAutoReplyService implements OnModuleInit {
         workspaceId,
         fresh as DeliverableConversation,
         text,
-        { from: "ai" },
+        { from: "ai", extra: { lMessageId: result.lMessageId } },
       );
     } catch (err) {
       this.logger.warn(`auto-reply not delivered for conversation ${conversationId}: ${err instanceof Error ? err.message : String(err)}`);

@@ -161,6 +161,22 @@ export class ZernioClient {
   }
 
   /**
+   * Show "typing…" to the customer (POST /inbox/conversations/{id}/typing).
+   * Best-effort by Zernio's own contract: always 200, `success` false on a
+   * platform without typing or when the platform call failed. WhatsApp (≤25 s,
+   * needs a recent inbound and marks it read), Messenger (20 s), Instagram,
+   * Telegram (5 s), iMessage; a no-op elsewhere.
+   */
+  async sendTyping(conversationId: string, accountId: string): Promise<boolean> {
+    const res = await this.request<{ success?: boolean }>(
+      "POST",
+      `/inbox/conversations/${encodeURIComponent(conversationId)}/typing`,
+      { body: { accountId } },
+    );
+    return res?.success === true;
+  }
+
+  /**
    * Send an APPROVED WhatsApp template into an existing conversation.
    *
    * Templates are the only message type WhatsApp accepts once the 24-hour

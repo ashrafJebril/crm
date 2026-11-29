@@ -12,6 +12,7 @@ export interface AgentSettingsPatch {
   identity?: { nameEn?: string; nameAr?: string; greeting?: string; greetingAr?: string; tone?: string[] };
   hours?: { mode: AgentSettings["hoursMode"]; schedule?: WeeklySchedule };
   audience?: { excludedTagIds: string[] };
+  answerAll?: boolean;
   version: number;
 }
 

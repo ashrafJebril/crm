@@ -38,6 +38,7 @@ function fakeClient() {
     setWebhook: jest.fn(async (_t: string, _a: { url: string; secretToken: string }) => {}),
     deleteWebhook: jest.fn(async (_t: string) => {}),
     sendMessage: jest.fn(async (_t: string, _c: string, _x: string) => ({ message_id: 501 })),
+    sendChatAction: jest.fn(async (_t: string, _c: string, _a: string) => {}),
     getFile: jest.fn(async (_t: string, _f: string) => ({ file_id: "f", file_path: "photos/p.jpg", file_size: 10 })),
     downloadFile: jest.fn(async (_t: string, _p: string) => Buffer.from([1, 2, 3])),
   };
@@ -305,6 +306,14 @@ describe("telegram transport", () => {
     const out = await t.sendText(tg("T1") as never, conv, "hello");
     expect(client.sendMessage).toHaveBeenCalledWith(TOKEN, "555", "hello");
     expect(out).toEqual({ providerMessageId: "tg:T1:555:501" });
+  });
+
+  it("typing sends the bot's typing action to that chat; off is a no-op", async () => {
+    const { transports, client } = build({ channel: [tg("T1")] });
+    const t = transports.get("telegram")!;
+    await t.typing!(tg("T1") as never, conv, true);
+    await t.typing!(tg("T1") as never, conv, false);
+    expect(client.sendChatAction.mock.calls).toEqual([[TOKEN, "555", "typing"]]);
   });
 
   it("reply via POST /conversations/:id/send records tg:<channelId>:<chat>:<message_id>", async () => {

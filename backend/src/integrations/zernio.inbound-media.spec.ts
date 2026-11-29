@@ -85,6 +85,15 @@ describe("Zernio inbound media", () => {
     ]);
   });
 
+  it("a new conversation starts with the AI on when the workspace answers every conversation", async () => {
+    for (const answerAll of [true, false]) {
+      const prisma = makeFakePrisma({ channel: [waChannel], agentSettings: [{ id: "as1", workspaceId: "ws1", answerAll }] });
+      const { svc } = build(prisma);
+      await svc.handleEvent(event([{ type: "audio", url: "https://zernio/x" }]));
+      expect(prisma.db.conversation[0].aiEnabled).toBe(answerAll);
+    }
+  });
+
   it("keeps the message when a file cannot be stored", async () => {
     const prisma = makeFakePrisma({ channel: [waChannel] });
     const { svc } = build(prisma);

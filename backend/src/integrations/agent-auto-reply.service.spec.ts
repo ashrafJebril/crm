@@ -40,7 +40,7 @@ function world(opts: { kind?: "telegram" | "webchat"; conv?: Record<string, unkn
   };
   registry.register(telegram);
   registry.register(native);
-  const lAgent = { enabled: true, ask: jest.fn(async () => ({ answer: "Hello! How can I help?" }) as { answer: string; imageUrl?: string } | null) };
+  const lAgent = { enabled: true, ask: jest.fn(async () => ({ answer: "Hello! How can I help?" }) as { answer: string; imageUrl?: string; lMessageId?: string | null } | null) };
   const gate = new AgentReplyGate(prisma);
   const paymentLock = { isLocked: jest.fn(async () => false) };
   const sink = new InboundSinkService(prisma, realtime as never, { onInboundMessage: jest.fn() } as never, undefined, { onInbound: jest.fn() } as never);
@@ -166,6 +166,14 @@ describe("AgentAutoReplyService (SP-22 Task 2)", () => {
     expect((w.telegram.sendText.mock.calls[1] as unknown[])[2]).toBe("Here is our menu.");
   });
 
+  it("keeps l's message id on the stored AI message", async () => {
+    const w = world();
+    w.lAgent.ask.mockResolvedValueOnce({ answer: "Hello! How can I help?", lMessageId: "m-3" });
+    await inbound(w);
+    expect(await w.svc.last).toBe("sent");
+    expect(aiMessages(w)[0]).toEqual(expect.objectContaining({ lMessageId: "m-3" }));
+  });
+
   it("opted-out contact still gets a reply to their own message", async () => {
     // Ruling 10: marketing opt-out does not block a reply to an inbound message.
     const w = world({ contact: { marketingOptOut: true } });
@@ -285,5 +293,71 @@ describe("SP-22 Task 2 wiring", () => {
       // SP-28: usage metering, from the global BillingModule.
       "UsageService",
     ]);
+  });
+});
+
+describe("AI typing indicator on Telegram and web chat", () => {
+  afterEach(() => invalidateAgentGate());
+
+  it("shows typing while l thinks and clears it before the reply goes out", async () => {
+    const w = world();
+    const order: string[] = [];
+    (w.telegram as any).typing = jest.fn(async (_c: unknown, to: { contact: { externalId: string } }, on: boolean) => {
+      order.push(on ? `typing:${to.contact.externalId}` : "typing-off");
+    });
+    w.telegram.sendText.mockImplementation(async () => (order.push("send"), { providerMessageId: "tg:ch1:555" }));
+    let finish: (v: { answer: string }) => void = () => undefined;
+    w.lAgent.ask.mockImplementation(() => new Promise((r) => (finish = r)));
+    await inbound(w);
+    await flush();
+    expect(order).toEqual(["typing:chat-42"]);
+    finish({ answer: "Yes" });
+    expect(await w.svc.last).toBe("sent");
+    expect(order).toEqual(["typing:chat-42", "typing-off", "send"]);
+  });
+
+  it("re-sends typing while a slow turn runs, then stops", async () => {
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick"] });
+    try {
+      const w = world();
+      const typing = jest.fn(async () => undefined);
+      (w.telegram as any).typing = typing;
+      let finish: (v: { answer: string }) => void = () => undefined;
+      w.lAgent.ask.mockImplementation(() => new Promise((r) => (finish = r)));
+      await inbound(w);
+      await flush();
+      for (let i = 0; i < 2; i++) {
+        jest.advanceTimersByTime(AgentAutoReplyService.TYPING_REFRESH_MS);
+        await flush();
+      }
+      expect(typing.mock.calls.filter((c: unknown[]) => c[2] === true)).toHaveLength(3);
+      finish({ answer: "ok" });
+      await w.svc.last;
+      const after = typing.mock.calls.length;
+      jest.advanceTimersByTime(AgentAutoReplyService.TYPING_REFRESH_MS * 3);
+      await flush();
+      expect(typing.mock.calls.length).toBe(after);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("a failing typing call never blocks the reply", async () => {
+    const w = world();
+    (w.telegram as any).typing = jest.fn(async () => {
+      throw new Error("telegram down");
+    });
+    await inbound(w);
+    expect(await w.svc.last).toBe("sent");
+    expect(w.telegram.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("no typing when the thread is not the AI's", async () => {
+    const w = world({ conv: { aiEnabled: false } });
+    const typing = jest.fn();
+    (w.telegram as any).typing = typing;
+    await inbound(w);
+    await w.svc.last;
+    expect(typing).not.toHaveBeenCalled();
   });
 });
