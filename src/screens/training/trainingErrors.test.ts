@@ -32,6 +32,7 @@ describe("trainingErrorText", () => {
     "training.correction_not_found",
     "training.agent_not_found",
     "training.agent_off",
+    "training.workspace_not_found",
   ];
   it("returns Arabic for every known key", () => {
     for (const k of keys) expect(trainingErrorText(apiErr(k), ar)).toMatch(ARABIC);

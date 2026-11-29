@@ -18,7 +18,8 @@ const COPY: Record<string, [en: string, ar: string]> = {
   "training.draft_failed": ["The AI couldn't draft a rule. Try again.", "تعذّر على الذكاء الاصطناعي صياغة قاعدة. حاول مجددًا."],
   "training.correction_not_found": ["That correction no longer exists.", "لم يعد هذا التصحيح موجودًا."],
   "training.agent_not_found": ["The AI agent isn't set up yet.", "لم يتم إعداد الوكيل الذكي بعد."],
-  "training.agent_off": ["The AI agent is turned off.", "الوكيل الذكي متوقف."],
+  "training.agent_off": ["Your AI agent isn't connected yet", "وكيل الذكاء الاصطناعي غير متصل بعد"],
+  "training.workspace_not_found": ["Your AI agent isn't connected yet", "وكيل الذكاء الاصطناعي غير متصل بعد"],
 };
 
 /** Localized text for anything a training call can throw (keys: backend/src/training); generic fallback otherwise. */

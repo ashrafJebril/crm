@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { ApiError } from "@/api/client";
 import { useFetch } from "@/api/useFetch";
 import { useAuth } from "@/auth/context";
 import { NO_PERMISSION_AR, NO_PERMISSION_EN, usePermissions } from "@/auth/usePermissions";
@@ -33,7 +34,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 /**
  * The trained part of a card: correct reply, editable rule and on/off switch.
- * The parent keys it by correction id + updated_at, so a new or server-changed
+ * The parent keys it by correction id + rule (a toggle only changes updated_at, so it keeps the draft), so a new or server-changed
  * correction starts a fresh draft (and typing is never overwritten mid-edit).
  */
 function CorrectionBlock({
@@ -186,7 +187,7 @@ function FlagCard({
 
       {corr && (
         <CorrectionBlock
-          key={`${corr.id}:${corr.updated_at}`}
+          key={`${corr.id}:${corr.rule}`}
           corr={corr}
           tx={tx}
           canEdit={canEdit}
@@ -262,7 +263,7 @@ export function TrainingPage({ tx, lang }: { tx: Tx; lang: "en" | "ar" }) {
           </button>
         ))}
       </div>
-      <ErrorRow message={q.error} />
+      <ErrorRow message={q.error ? trainingErrorText(new ApiError(q.error, 500), tx) : null} />
       {q.loading && !q.data && <div className="muted" style={{ fontSize: 13 }}>{tx("Loading…", "جارٍ التحميل…")}</div>}
       {q.data && flags.length === 0 && (
         <div className="muted" style={{ fontSize: 13 }}>{tx("Nothing here.", "لا يوجد شيء هنا.")}</div>
