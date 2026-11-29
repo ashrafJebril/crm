@@ -13,7 +13,6 @@ import {
   METERS,
   bannersFor,
   countdownText,
-  dismissKey,
   fillDays,
   formatJod,
   planCardView,
@@ -70,10 +69,8 @@ describe("billing error copy covers every SP-28 key in both languages", () => {
     const banners = [.../export type Banner = ([^;]+);/.exec(backendStatus)![1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
     expect(banners.sort()).toEqual(["grace", "low_balance"]);
     const due = BANNER_COPY.payment_due(["1 day", "يوم"]);
-    for (const [e, a] of [due, BANNER_COPY.wallet_low, BANNER_COPY.wallet_empty]) {
-      expect(e).not.toMatch(ARABIC);
-      expect(a).toMatch(ARABIC);
-    }
+    expect(due[0]).not.toMatch(ARABIC);
+    expect(due[1]).toMatch(ARABIC);
   });
 });
 
@@ -120,24 +117,15 @@ describe("banners from GET /billing/status", () => {
     expect(bannersFor(status({ banners: ["low_balance"] }), now)).toEqual([]);
   });
 
-  it("wallet low vs empty, and nothing when paid up", () => {
-    expect(bannersFor(status({ banners: ["low_balance"], wallet: { balanceJod: "0.2000", lowBalance: true } }), now)[0].kind).toBe("wallet_low");
-    expect(bannersFor(status({ banners: ["low_balance"], wallet: { balanceJod: "0.0000", lowBalance: true } }), now)[0].kind).toBe("wallet_empty");
+  it("a low or empty wallet shows no banner, with or without a payment due", () => {
+    const low = { balanceJod: "0.2000", lowBalance: true };
+    const empty = { balanceJod: "0.0000", lowBalance: true };
+    expect(bannersFor(status({ banners: ["low_balance"], wallet: low }), now)).toEqual([]);
+    expect(bannersFor(status({ banners: ["low_balance"], wallet: empty }), now)).toEqual([]);
+    const due = status({ banners: ["grace", "low_balance"], wallet: empty, payment: { dueSince: "2026-11-17T09:00:00Z", locksAt: "2026-11-19T09:00:00Z", locked: false } });
+    expect(bannersFor(due, now).map((v) => v.kind)).toEqual(["payment_due"]);
     expect(bannersFor(status(), now)).toEqual([]);
     expect(bannersFor(null, now)).toEqual([]);
-  });
-
-  it("the payment-due countdown is never dismissible; wallet banners dismiss per workspace day", () => {
-    const due = status({ banners: ["grace", "low_balance"], wallet: { balanceJod: "0.1000", lowBalance: true }, payment: { dueSince: "2026-11-17T09:00:00Z", locksAt: "2026-11-19T09:00:00Z", locked: false } });
-    const views = bannersFor(due, now);
-    expect(views.map((v) => [v.kind, v.dismissible])).toEqual([
-      ["payment_due", false],
-      ["wallet_low", true],
-    ]);
-    // 22:30Z on the 18th is already the 19th in Riyadh (UTC+3): the workspace's date, not UTC's.
-    const late = new Date("2026-11-18T22:30:00Z");
-    expect(dismissKey("wallet_low", late, "Asia/Riyadh")).toBe("billing.banner.wallet_low.2026-11-19");
-    expect(dismissKey("wallet_low", late, "America/New_York")).toBe("billing.banner.wallet_low.2026-11-18");
   });
 
   it("countdown words in both languages", () => {

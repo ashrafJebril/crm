@@ -81,14 +81,12 @@ export const formatCount = (n: number) => new Intl.NumberFormat("en-US").format(
 
 // ── banners ──────────────────────────────────────────────────────────────
 
-export type BannerKind = "payment_due" | "wallet_low" | "wallet_empty";
+export type BannerKind = "payment_due";
 
 export interface BannerView {
   kind: BannerKind;
   tone: "warn" | "bad";
   text: Copy;
-  /** The payment-due countdown is the lock warning every member must see: never dismissible. */
-  dismissible: boolean;
 }
 
 const HOUR_MS = 3_600_000;
@@ -113,44 +111,24 @@ export const BANNER_COPY = {
     `A payment is due. The workspace locks in ${left[0]} unless it is paid in Kewy.`,
     `هناك دفعة مستحقة. ستُقفل مساحة العمل خلال ${left[1]} ما لم تُدفع عبر كيوي.`,
   ],
-  wallet_low: [
-    "Your wallet is running low. The ads assistant stops when it runs out.",
-    "رصيد محفظتك منخفض. يتوقف مساعد الإعلانات عند نفاد الرصيد.",
-  ] as Copy,
-  wallet_empty: ["Your wallet is empty. The ads assistant is paused until it is topped up.", "محفظتك فارغة. مساعد الإعلانات متوقف حتى يُشحن الرصيد."] as Copy,
 };
 
 /**
- * The banners for a status (`GET /billing/status`): every member sees the
- * payment-due countdown; the wallet ones exist only in the billing.view
- * payload (the reduced one has no wallet and no `low_balance`).
+ * The banners for a status (`GET /billing/status`): the payment-due countdown,
+ * which every member sees. A low or empty wallet (`low_balance`) is not
+ * announced: nothing with a screen in the app spends from the wallet, so the
+ * banner told every workspace about a pause that affected nothing. The
+ * balance is still on the Billing tab.
  */
 export function bannersFor(status: BillingStatus | null | undefined, now: Date): BannerView[] {
   if (!status) return [];
   const out: BannerView[] = [];
   const has = (b: BillingBanner) => status.banners.includes(b);
   if (has("grace") && status.payment.locksAt && !status.payment.locked) {
-    out.push({ kind: "payment_due", tone: "bad", dismissible: false, text: BANNER_COPY.payment_due(countdownText(status.payment.locksAt, now)) });
-  }
-  if (has("low_balance") && status.wallet) {
-    const empty = Number(status.wallet.balanceJod) <= 0;
-    out.push({ kind: empty ? "wallet_empty" : "wallet_low", tone: "warn", dismissible: true, text: empty ? BANNER_COPY.wallet_empty : BANNER_COPY.wallet_low });
+    out.push({ kind: "payment_due", tone: "bad", text: BANNER_COPY.payment_due(countdownText(status.payment.locksAt, now)) });
   }
   return out;
 }
-
-/** A local day (YYYY-MM-DD) in the workspace timezone. */
-export function workspaceDay(at: Date, tz: string | null | undefined): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: tz || "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-  } catch {
-    return at.toISOString().slice(0, 10);
-  }
-}
-
-/** A dismissed wallet banner stays hidden for the rest of the workspace's local day (per kind). */
-export const dismissKey = (kind: BannerKind, now: Date, tz: string | null | undefined) =>
-  `billing.banner.${kind}.${workspaceDay(now, tz)}`;
 
 // ── catalogue placeholders (R3) ──────────────────────────────────────────
 
