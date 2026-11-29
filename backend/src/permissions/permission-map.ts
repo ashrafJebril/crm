@@ -458,7 +458,9 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /integrations/l/status": "agent.view",
   "GET /integrations/l/tools": "agent.view",
   "POST /integrations/l/tools": "agent.create",
+  "PATCH /integrations/l/tools/:toolId": "agent.create",
   "DELETE /integrations/l/tools/:toolId": "agent.delete",
+  "GET /integrations/l/tools/:toolId/calls": "agent.view",
   "POST /integrations/l/tools/:toolId/binding": "agent.update",
   "DELETE /integrations/l/tools/:toolId/binding": "agent.update",
   "GET /ai/knowledge/status": "knowledge.view",
@@ -468,6 +470,12 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "POST /ai/knowledge/sync": "knowledge.update",
   "GET /ai/knowledge/sync-enabled": "knowledge.view",
   "POST /ai/knowledge/sync-enabled": "knowledge.update",
+  // AI flag and train (proxy to l).
+  "POST /training/flags": "conversations.update", // a mutation: viewers (conversations.view only) cannot flag
+  "GET /training/flags": "knowledge.view",
+  "POST /training/flags/:id/train": "knowledge.update",
+  "POST /training/flags/:id/dismiss": "knowledge.update",
+  "PATCH /training/corrections/:id": "knowledge.update",
   "GET /integrations/l/knowledge": "knowledge.view",
   "POST /integrations/l/knowledge": "knowledge.create",
   "DELETE /integrations/l/knowledge/:documentId": "knowledge.delete",
@@ -534,6 +542,7 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /integrations/l/mcp-servers": "connectors.view",
   "POST /integrations/l/mcp-servers": "connectors.create",
   "DELETE /integrations/l/mcp-servers/:serverId": "connectors.delete",
+  "GET /integrations/l/mcp-servers/:serverId/calls": "connectors.view",
   // SP-23: the connectors gallery. Switching a WRITE tool on additionally
   // needs connectors.manage (checked in the service, ruling 11). The proxy is
   // public behind its own bearer guard (ConnectorProxyGuard).

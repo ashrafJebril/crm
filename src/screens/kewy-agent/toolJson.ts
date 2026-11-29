@@ -37,3 +37,57 @@ export function parseToolJson(raw: Record<JsonField, string>): ParsedToolJson {
     ...(params ? { param_descriptions: params } : {}),
   };
 }
+
+/** One header line in edit mode. `saved` rows exist in l; their value is never shown. */
+export interface HeaderRow {
+  name: string;
+  value: string;
+  saved: boolean;
+}
+
+export function headerRowsFromNames(names: string[]): HeaderRow[] {
+  return names.map((name) => ({ name, value: "", saved: true }));
+}
+
+export interface EditToolFields {
+  name: string;
+  description: string;
+  method: string;
+  url_template: string;
+}
+
+export interface EditToolBody extends EditToolFields {
+  headers: Record<string, string | null>;
+  body_template: Record<string, unknown> | null;
+  param_descriptions: Record<string, string>;
+}
+
+/**
+ * The PATCH body for "Edit tool". Headers are the full set the tool should have
+ * afterwards: a blank value on a saved header is null (keep the saved value), a
+ * typed value is a string, and a removed row is simply absent. An empty body
+ * template clears it (null); empty parameter descriptions become {}.
+ */
+export function buildEditBody(
+  fields: EditToolFields,
+  json: Pick<Record<JsonField, string>, "body_template" | "param_descriptions">,
+  headerRows: HeaderRow[],
+): { ok: true; body: EditToolBody } | { ok: false; field: JsonField } {
+  const parsed = parseToolJson({ headers: "", ...json });
+  if (!parsed.ok) return { ok: false, field: parsed.field };
+  const headers: Record<string, string | null> = {};
+  for (const row of headerRows) {
+    const name = row.name.trim();
+    if (!name) continue;
+    headers[name] = row.saved && row.value === "" ? null : row.value;
+  }
+  return {
+    ok: true,
+    body: {
+      ...fields,
+      headers,
+      body_template: parsed.body_template ?? null,
+      param_descriptions: parsed.param_descriptions ?? {},
+    },
+  };
+}

@@ -33,16 +33,39 @@ describe("LToolsService", () => {
     svc = moduleRef.get(LToolsService);
   });
 
-  it("lists tools for a connected workspace", async () => {
-    client.request.mockResolvedValue([TOOL]);
+  it("lists tools for a connected workspace, marking which are bound to the agent", async () => {
+    const OTHER = { ...TOOL, id: "tool-2", name: "other" };
+    client.request.mockImplementation(async (path: string) =>
+      path === "/workspaces/l-ws-1/tools" ? [TOOL, OTHER] : [TOOL],
+    );
     const result = await svc.list("ws-1");
-    expect(result).toEqual({ connected: true, tools: [TOOL] });
+    expect(result).toEqual({
+      connected: true,
+      tools: [{ ...TOOL, bound: true }, { ...OTHER, bound: false }],
+    });
     expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools");
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/agents/customer-support/tools");
   });
 
   it("returns connected:false when unlinked", async () => {
     prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
     expect(await svc.list("ws-1")).toEqual({ connected: false, tools: [] });
+  });
+
+  it("updates a tool with a PATCH to l, passing null header values through", async () => {
+    client.request.mockResolvedValue(TOOL);
+    const input = { description: "new", headers: { "x-api-key": null, "x-new": "v" } };
+    const result = await svc.updateTool("ws-1", "tool 1", input);
+    expect(result).toEqual(TOOL);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools/tool%201", {
+      method: "PATCH",
+      body: input,
+    });
+  });
+
+  it("refuses to update a tool when unlinked", async () => {
+    prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
+    await expect(svc.updateTool("ws-1", "tool-1", {})).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it("creates a tool", async () => {
@@ -71,6 +94,19 @@ describe("LToolsService", () => {
     expect(client.request).toHaveBeenCalledWith(
       "/workspaces/l-ws-1/agents/customer-support/tools/tool-1", { method: "DELETE" },
     );
+  });
+
+  it("reads a tool's call log from l", async () => {
+    const CALL = { id: "c1", tool_name: "weather", ok: true };
+    client.request.mockResolvedValue([CALL]);
+    expect(await svc.calls("ws-1", "tool-1")).toEqual([CALL]);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools/tool-1/calls");
+  });
+
+  it("returns no calls for an unlinked workspace", async () => {
+    prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
+    expect(await svc.calls("ws-1", "tool-1")).toEqual([]);
+    expect(client.request).not.toHaveBeenCalled();
   });
 
   it("throws when binding on an unlinked workspace", async () => {

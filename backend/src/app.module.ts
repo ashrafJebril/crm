@@ -21,6 +21,7 @@ import { InsightsModule } from "./insights/insights.module";
 import { HomeModule } from "./home/home.module";
 import { LifecycleModule } from "./lifecycle/lifecycle.module";
 import { IntegrationsModule } from "./integrations/integrations.module";
+import { TrainingModule } from "./training/training.module";
 import { ChannelsCoreModule } from "./channels/channels-core.module";
 import { ChannelsModule } from "./channels/channels.module";
 import { TicketsModule } from "./tickets/tickets.module";
@@ -117,6 +118,8 @@ import { WebhooksModule } from "./webhooks/webhooks.module";
     // anything that sends or receives, then the /channels hub.
     ChannelsCoreModule,
     IntegrationsModule,
+    // AI flag and train: the owner flags a bad AI reply and teaches l a correction.
+    TrainingModule,
     ChannelsModule,
     McpServerModule,
     // SP-22: the skills gallery (also imported by McpServerModule and AgentModule).

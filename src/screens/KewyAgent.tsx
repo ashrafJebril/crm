@@ -7,6 +7,7 @@ import { usePermissions } from "@/auth/usePermissions";
 import { useFetch } from "@/api/useFetch";
 import { PageHeader } from "@/components/PageHeader";
 import { KnowledgePage } from "./knowledge/KnowledgePage";
+import { TrainingPage } from "./training/TrainingPage";
 import { ToolsTab } from "./kewy-agent/ToolsTab";
 import { McpServersTab } from "./kewy-agent/McpServersTab";
 import { AgentSettingsTab } from "./agent/AgentSettingsTab";
@@ -53,6 +54,7 @@ function KewyAgentImpl() {
     ...(canTry ? [{ id: "try" as const, label: "Try your agent", ar: "جرّب وكيلك" }] : []),
     ...(canViewSettings ? [{ id: "skills" as const, label: "Skills", ar: "المهارات" }] : []),
     ...(canViewKnowledge ? [{ id: "knowledge" as const, label: "Knowledge", ar: "المعرفة" }] : []),
+    ...(canViewKnowledge ? [{ id: "training" as const, label: "Training", ar: "التدريب" }] : []),
     { id: "tools", label: "Tools", ar: "الأدوات" },
     ...(canViewConnectors ? [{ id: "connectors" as const, label: "Connectors", ar: "الموصلات" }] : []),
   ];
@@ -109,6 +111,7 @@ function KewyAgentImpl() {
         {tab === "try" && canTry && <TryAgentPanel tx={tx} canUse={canTry} />}
         {tab === "skills" && canViewSettings && <SkillsTab tx={tx} lang={t.lang} />}
         {tab === "knowledge" && canViewKnowledge && <KnowledgePage tx={tx} lang={t.lang} />}
+        {tab === "training" && canViewKnowledge && <TrainingPage tx={tx} lang={t.lang} />}
         {tab === "tools" && !statusQ.loading && !connected && notConnected}
         {tab === "tools" && connected && <ToolsTab tx={tx} canEdit={canEditTools} />}
         {tab === "connectors" && canViewConnectors && (

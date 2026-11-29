@@ -32,10 +32,24 @@ describe("LMcpService", () => {
     svc = moduleRef.get(LMcpService);
   });
 
-  it("lists servers for a connected workspace", async () => {
-    client.request.mockResolvedValue([SERVER]);
-    expect(await svc.list("ws-1")).toEqual({ connected: true, servers: [SERVER] });
+  it("lists servers for a connected workspace, marking which are bound to the agent", async () => {
+    const OTHER = { ...SERVER, id: "srv-2", name: "other" };
+    client.request.mockImplementation(async (path: string) =>
+      path === "/workspaces/l-ws-1/mcp-servers" ? [SERVER, OTHER] : [SERVER],
+    );
+    expect(await svc.list("ws-1")).toEqual({
+      connected: true,
+      servers: [{ ...SERVER, bound: true }, { ...OTHER, bound: false }],
+    });
     expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/mcp-servers");
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/agents/customer-support/mcp-servers");
+  });
+
+  it("reads a server's call log from l", async () => {
+    const CALL = { id: "c1", tool_name: "lookup", ok: true };
+    client.request.mockResolvedValue([CALL]);
+    expect(await svc.calls("ws-1", "srv-1")).toEqual([CALL]);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/mcp-servers/srv-1/calls");
   });
 
   it("returns connected:false when unlinked", async () => {

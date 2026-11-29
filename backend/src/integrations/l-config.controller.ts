@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Get,
   Param,
+  Patch,
   Post,
   UploadedFile,
   UseInterceptors,
@@ -18,7 +19,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { WorkspacesService } from "../workspaces/workspaces.service";
 import { LKnowledgeService } from "./l-knowledge.service";
 import { LMcpService, type CreateLMcpServerInput } from "./l-mcp.service";
-import { LToolsService, type CreateLToolInput } from "./l-tools.service";
+import { LToolsService, type CreateLToolInput, type UpdateLToolInput } from "./l-tools.service";
 
 class CreateToolDto implements CreateLToolInput {
   @IsString() name!: string;
@@ -26,6 +27,18 @@ class CreateToolDto implements CreateLToolInput {
   @IsIn(["GET", "POST", "PUT", "PATCH", "DELETE"]) method!: string;
   @IsString() url_template!: string;
   @IsOptional() @IsObject() headers?: Record<string, string>;
+  @IsOptional() @IsObject() body_template?: Record<string, unknown> | null;
+  @IsOptional() @IsObject() param_descriptions?: Record<string, string>;
+}
+
+export class UpdateToolDto implements UpdateLToolInput {
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsIn(["GET", "POST", "PUT", "PATCH", "DELETE"]) method?: string;
+  @IsOptional() @IsString() url_template?: string;
+  // A null value keeps the header's saved value (l never returns values).
+  @IsOptional() @IsObject() headers?: Record<string, string | null>;
+  // An explicit null clears the body template.
   @IsOptional() @IsObject() body_template?: Record<string, unknown> | null;
   @IsOptional() @IsObject() param_descriptions?: Record<string, string>;
 }
@@ -104,6 +117,11 @@ export class LConfigController {
     return this.tools.list(workspaceId);
   }
 
+  @Get("tools/:toolId/calls")
+  listToolCalls(@CurrentWorkspace() workspaceId: string, @Param("toolId") toolId: string) {
+    return this.tools.calls(workspaceId, toolId);
+  }
+
   @Post("tools")
   async createTool(
     @CurrentWorkspace() workspaceId: string,
@@ -112,6 +130,17 @@ export class LConfigController {
   ) {
     await this.requireEditor(userId, workspaceId);
     return this.tools.create(workspaceId, dto);
+  }
+
+  @Patch("tools/:toolId")
+  async updateTool(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUserId() userId: string,
+    @Param("toolId") toolId: string,
+    @Body() dto: UpdateToolDto,
+  ) {
+    await this.requireEditor(userId, workspaceId);
+    return this.tools.updateTool(workspaceId, toolId, dto);
   }
 
   @Delete("tools/:toolId")
@@ -153,6 +182,11 @@ export class LConfigController {
   @Get("mcp-servers")
   listMcpServers(@CurrentWorkspace() workspaceId: string) {
     return this.mcp.list(workspaceId);
+  }
+
+  @Get("mcp-servers/:serverId/calls")
+  listMcpServerCalls(@CurrentWorkspace() workspaceId: string, @Param("serverId") serverId: string) {
+    return this.mcp.calls(workspaceId, serverId);
   }
 
   @Post("mcp-servers")

@@ -7,6 +7,7 @@ import { Modal } from "@/components/Modal";
 import { Toggle } from "@/components/Toggle";
 import { Badge } from "@/components/Badge";
 import { IconPlus, IconGlobe } from "@/icons";
+import { ToolCallLog } from "./ToolCallLog";
 
 interface LMcpServer {
   id: string;
@@ -17,6 +18,8 @@ interface LMcpServer {
   last_checked_at: string | null;
   last_error: string | null;
   created_at: string;
+  /** Whether the agent may reach this server (stored in l, read back on list). */
+  bound: boolean;
 }
 
 interface LMcpServerList {
@@ -41,7 +44,7 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
   const listQ = useFetch<LMcpServerList>("/integrations/l/mcp-servers");
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bound, setBound] = useState<Set<string>>(new Set());
+  const [logsFor, setLogsFor] = useState<LMcpServer | null>(null);
   const [testResults, setTestResults] = useState<Record<string, LMcpTestResult>>({});
 
   const createMut = useMutation<CreateServerInput, LMcpServer>((input) =>
@@ -100,13 +103,17 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
 
   async function onToggle(id: string, on: boolean) {
     setError(null);
-    const next = new Set(bound);
-    if (on) next.add(id);
-    else next.delete(id);
-    setBound(next);
+    // Flip the switch now; the server's list is the source of truth, so a
+    // failed save puts it back instead of leaving a switch that lies.
+    const setBoundTo = (value: boolean) =>
+      listQ.setData((prev) =>
+        prev && { ...prev, servers: prev.servers.map((row) => (row.id === id ? { ...row, bound: value } : row)) },
+      );
+    setBoundTo(on);
     try {
       await bindMut.mutate({ id, on });
     } catch (err) {
+      setBoundTo(!on);
       setError((err as Error).message);
     }
   }
@@ -175,12 +182,15 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
                 <div className="mono" style={{ fontSize: 13, fontWeight: 500 }}>{server.name}</div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{server.description}</div>
               </div>
+              <button type="button" className="btn ghost sm" onClick={() => setLogsFor(server)}>
+                {tx("Logs", "السجل")}
+              </button>
               {canEdit && (
                 <>
                   <button type="button" className="btn ghost sm" onClick={() => onTest(server.id)}>
                     {tx("Test", "اختبار")}
                   </button>
-                  <Toggle on={bound.has(server.id)} onChange={(on) => onToggle(server.id, on)} />
+                  <Toggle on={server.bound} onChange={(on) => onToggle(server.id, on)} />
                 </>
               )}
               {canDelete && (
@@ -203,6 +213,16 @@ export function McpServersTab({ tx, canEdit, canCreate, canDelete }: { tx: Tx; c
           </div>
         );
       })}
+
+      {logsFor && (
+        <ToolCallLog
+          tx={tx}
+          title={tx(`Logs · ${logsFor.name}`, `السجل · ${logsFor.name}`)}
+          path={`/integrations/l/mcp-servers/${logsFor.id}/calls`}
+          showToolName
+          onClose={() => setLogsFor(null)}
+        />
+      )}
 
       {showAdd && (
         <Modal onClose={() => setShowAdd(false)} label={tx("Add MCP server", "إضافة خادم MCP")}>

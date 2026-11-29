@@ -7,6 +7,10 @@
  */
 export const UNDOCUMENTED_KEY_ROUTES: { reason: string; routes: string[] }[] = [
   {
+    reason: "Internal panel: AI training (flagging an AI reply); shape may change without notice.",
+    routes: ["POST /training/flags"],
+  },
+  {
     reason: "App-internal endpoints whose shapes may change without notice (inbox actions, notes, summaries, attachments, stage undo).",
     routes: [
       "POST /conversations",

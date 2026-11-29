@@ -39,6 +39,7 @@ const OWNER_ADMIN_ONLY = [
   "POST /integrations/l/knowledge",
   "DELETE /integrations/l/knowledge/:documentId",
   "POST /integrations/l/tools",
+  "PATCH /integrations/l/tools/:toolId",
   "DELETE /integrations/l/tools/:toolId",
   "POST /integrations/l/tools/:toolId/binding",
   "DELETE /integrations/l/tools/:toolId/binding",

@@ -2,6 +2,7 @@ import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { LAgentResolverService } from "./l-agent-resolver.service";
 import { LJoteckClient } from "./l-joteck.client";
+import type { LToolCall } from "./l-tools.service";
 
 export interface LMcpServer {
   id: string;
@@ -43,11 +44,28 @@ export class LMcpService {
     return ws?.lWorkspaceId ?? null;
   }
 
-  async list(workspaceId: string): Promise<{ connected: boolean; servers: LMcpServer[] }> {
+  async list(
+    workspaceId: string,
+  ): Promise<{ connected: boolean; servers: (LMcpServer & { bound: boolean })[] }> {
     const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
     if (!lWorkspaceId) return { connected: false, servers: [] };
-    const servers = await this.client.request<LMcpServer[]>(`/workspaces/${lWorkspaceId}/mcp-servers`);
-    return { connected: true, servers };
+    // Read the binding back from l so the toggle survives a reload.
+    const slug = await this.resolver.resolveSlug(workspaceId, lWorkspaceId);
+    const [servers, boundServers] = await Promise.all([
+      this.client.request<LMcpServer[]>(`/workspaces/${lWorkspaceId}/mcp-servers`),
+      this.client.request<LMcpServer[]>(`/workspaces/${lWorkspaceId}/agents/${slug}/mcp-servers`),
+    ]);
+    const boundIds = new Set(boundServers.map((s) => s.id));
+    return { connected: true, servers: servers.map((s) => ({ ...s, bound: boundIds.has(s.id) })) };
+  }
+
+  /** Calls to any of the server's tools (last 30 days, newest first), from l. */
+  async calls(workspaceId: string, serverId: string): Promise<LToolCall[]> {
+    const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
+    if (!lWorkspaceId) return [];
+    return this.client.request<LToolCall[]>(
+      `/workspaces/${lWorkspaceId}/mcp-servers/${encodeURIComponent(serverId)}/calls`,
+    );
   }
 
   async create(workspaceId: string, input: CreateLMcpServerInput): Promise<LMcpServer> {

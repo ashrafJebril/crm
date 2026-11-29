@@ -28,6 +28,8 @@ import { uploadMedia } from "@/api/uploadMedia";
 import { mediaErrorText } from "@/components/media/mediaErrors";
 import { useRealtime } from "@/api/useRealtime";
 import { useAuth } from "@/auth/context";
+import { flagReply } from "./training/trainingApi";
+import { canFlag, isAlreadyFlagged, trainingErrorText } from "./training/trainingErrors";
 import { usePermissions, NO_PERMISSION_AR, NO_PERMISSION_EN } from "@/auth/usePermissions";
 import {
   CHANNEL_LABEL,
@@ -1117,6 +1119,75 @@ function InboxList({
   );
 }
 
+/** Flag an AI reply for training: a small button that opens an inline reason box. */
+function FlagControl({ m, tx }: { m: Message; tx: Tx }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [sending, setSending] = useState(false);
+  const [flagged, setFlagged] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async () => {
+    if (sending || !m.id) return;
+    setSending(true);
+    setError(null);
+    try {
+      await flagReply(m.id, reason);
+      setFlagged(true);
+      setOpen(false);
+    } catch (e) {
+      if (isAlreadyFlagged(e)) {
+        setFlagged(true);
+        setOpen(false);
+      } else {
+        setError(trainingErrorText(e, tx));
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+  if (flagged) {
+    return <span style={{ fontSize: 11, color: "var(--ink-3)" }}>{tx("Flagged", "تم الإبلاغ")}</span>;
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="btn sm ghost"
+        style={{ fontSize: 11, padding: "0 6px" }}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {tx("Flag", "إبلاغ")}
+      </button>
+      {open && (
+        <div style={{ flexBasis: "100%", display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+          <textarea
+            dir="auto"
+            className="input"
+            style={{ minHeight: 56, resize: "vertical", fontSize: 12 }}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder={tx("What was wrong? (optional)", "ما المشكلة؟ (اختياري)")}
+          />
+          {error && (
+            <div role="alert" style={{ fontSize: 11.5, color: "var(--danger, #c0392b)" }}>
+              {error}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+            <button type="button" className="btn sm ghost" onClick={() => setOpen(false)} disabled={sending}>
+              {tx("Cancel", "إلغاء")}
+            </button>
+            <button type="button" className="btn sm primary" onClick={send} disabled={sending}>
+              {tx("Send", "إرسال")}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function Bubble({ m }: BubbleProps) {
   // 'ai' is outbound too: it is the salon speaking, just not a person. Treating
   // only 'human' as outbound put AI replies on the customer's side of the
@@ -1124,8 +1195,11 @@ function Bubble({ m }: BubbleProps) {
   const isAi = m.from === "ai";
   const isOut = m.from === "human" || isAi;
   const { user } = useAuth();
+  const { can } = usePermissions();
   const { t } = useTweaks();
   const tx = makeTx(t.lang);
+  // The backend gates POST /training/flags on conversations.update.
+  const showFlag = canFlag(m) && !!m.id && can("conversations.update");
   const humanName = isAi ? tx("AI Agent", "الوكيل الذكي") : (user?.name ?? "You");
   const humanColor = user?.color ?? "150";
   // Zernio flattens WhatsApp content it can't carry (stickers, polls, …) into
@@ -1158,6 +1232,7 @@ function Bubble({ m }: BubbleProps) {
               gap: 6,
               marginBottom: 5,
               justifyContent: "flex-end",
+              flexWrap: "wrap",
             }}
           >
             {isAi ? (
@@ -1181,6 +1256,7 @@ function Bubble({ m }: BubbleProps) {
                     ? tx("AI (draft — not sent)", "الذكاء الاصطناعي (مسودة — لم تُرسل)")
                     : tx("AI", "الذكاء الاصطناعي")}
                 </span>
+                {showFlag && <FlagControl m={m} tx={tx} />}
               </>
             ) : (
               <>
