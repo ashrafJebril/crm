@@ -154,11 +154,17 @@ interface ItemProps {
   comments: number;
   active: boolean;
   onSelect: () => void;
+  /** The pointer (or keyboard focus) arrived on, or left, this post. */
+  onHover?: (hovering: boolean) => void;
   tx: Tx;
 }
 
-function selectable(active: boolean, onSelect: () => void) {
+function selectable(active: boolean, onSelect: () => void, onHover?: (hovering: boolean) => void) {
   return {
+    onPointerEnter: onHover && (() => onHover(true)),
+    onPointerLeave: onHover && (() => onHover(false)),
+    onFocus: onHover && (() => onHover(true)),
+    onBlur: onHover && (() => onHover(false)),
     role: "button",
     tabIndex: 0,
     "aria-pressed": active,
@@ -173,11 +179,11 @@ function selectable(active: boolean, onSelect: () => void) {
 }
 
 /** List layout: a small square picture beside two lines of caption. */
-export function PostRow({ post, picture, body, comments, active, onSelect, tx }: ItemProps) {
+export function PostRow({ post, picture, body, comments, active, onSelect, onHover, tx }: ItemProps) {
   const pic = usePicture([picture?.thumb, picture?.full]);
   return (
     <div
-      {...selectable(active, onSelect)}
+      {...selectable(active, onSelect, onHover)}
       className="post-card"
       data-active={active ? "true" : "false"}
       style={{
@@ -248,11 +254,11 @@ export function PostRow({ post, picture, body, comments, active, onSelect, tx }:
 }
 
 /** Grid layout: a square tile, picture first, counts along the bottom. */
-export function PostTile({ post, picture, body, comments, active, onSelect, tx }: ItemProps) {
+export function PostTile({ post, picture, body, comments, active, onSelect, onHover, tx }: ItemProps) {
   const pic = usePicture([picture?.full, picture?.thumb]);
   return (
     <div
-      {...selectable(active, onSelect)}
+      {...selectable(active, onSelect, onHover)}
       className="post-tile"
       data-active={active ? "true" : "false"}
       title={body || undefined}

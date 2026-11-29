@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTweaks } from "@/tweaks/context";
 import { makeTx } from "@/lib/tx";
 import { useAuth } from "@/auth/context";
@@ -34,7 +34,15 @@ import {
 import { SOCIAL_POSTS } from "@/data/social";
 import { PLATFORM_LABEL } from "@/lib/types";
 import type { SocialComment, SocialPlatform, SocialPost } from "@/lib/types";
-import { useFetch, useMutation } from "@/api/useFetch";
+import { fetchQueryKey, prefetchFetch, useFetch, useMutation } from "@/api/useFetch";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  COMMENTS_STALE_MS,
+  HOVER_PREFETCH_MS,
+  commentsPath,
+  commentsToShow,
+  prefetchTargets,
+} from "./social/commentsLoad";
 import { api } from "@/api/client";
 import { ComposeModal } from "@/components/ComposeModal";
 import { ScheduledPanel } from "@/components/ScheduledPanel";
@@ -525,33 +533,41 @@ function SocialImpl() {
   // Comments are asked for ONE post, by its id on the platform. Asking for
   // the platform alone returned every comment on the page, and the panel
   // showed that same list under whichever post was open.
-  const selectedNativeId = useMemo(() => {
-    if (!selectedIsLive || !baseSelected) return null;
-    const rows = baseSelected.platform === "facebook" ? liveFbQ.data : liveIgQ.data;
-    return rows?.find((p) => p.id === baseSelected.id)?.nativeId ?? null;
-  }, [selectedIsLive, baseSelected, liveFbQ.data, liveIgQ.data]);
+  const nativeIdByPost = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of [...(liveFbQ.data ?? []), ...(liveIgQ.data ?? [])]) if (p.nativeId) m.set(p.id, p.nativeId);
+    return m;
+  }, [liveFbQ.data, liveIgQ.data]);
+  const selectedNativeId = selectedIsLive && baseSelected ? (nativeIdByPost.get(baseSelected.id) ?? null) : null;
+  // A fetched list is reused for a short while, so a post warmed up by a
+  // hover (below) opens without a second request.
   const liveCommentsQ = useFetch<LiveFbComment[]>(
-    selectedNativeId && baseSelected
-      ? `/integrations/zernio/comments?platform=${baseSelected.platform}&postId=${encodeURIComponent(selectedNativeId)}`
-      : null,
+    selectedNativeId && baseSelected ? commentsPath(baseSelected.platform, selectedNativeId) : null,
+    { staleMs: COMMENTS_STALE_MS },
   );
 
-  // Track which post id we most-recently received a comments payload for.
-  // Used to gate the skeleton: any post switch should show loading until
-  // the new query lands, even if the override cache from a prior visit
-  // would otherwise paper over the transition.
-  const [loadedCommentsFor, setLoadedCommentsFor] = useState<string | null>(null);
+  // The posts whose comments are on screen-ready: once a post's comments have
+  // been shown they stay shown on every return to it, while a fresh copy
+  // loads behind them. Only a post never seen before waits on the skeleton.
+  // (It used to wait on every switch, so reopening a post a minute later
+  // meant sitting through the same slow request again.)
+  const [knownComments, setKnownComments] = useState<ReadonlySet<string>>(() => new Set());
 
   // Mirror server-fetched comments into our local override map so that
   // the rest of the screen (sorting, like-toggle, composer) keeps working
-  // unchanged.
-  useEffect(() => {
+  // unchanged. A layout effect, so comments that are already in hand are on
+  // screen in the same paint as the post, with no one-frame skeleton.
+  useLayoutEffect(() => {
     if (!selectedNativeId || !baseSelected) return;
-    // While the request for a newly opened post is in flight, `data` is
-    // still the previous post's list (useFetch keeps the last result on a
-    // key change). Wait for the answer, and take only this post's rows.
-    if (liveCommentsQ.loading) return;
-    const list = liveCommentsQ.data?.filter((c) => c.postId === selectedNativeId);
+    // While a request is in flight, `data` may be the previous post's list
+    // (useFetch keeps the last result on a key change) or this post's cached
+    // copy; commentsToShow tells them apart.
+    const list = commentsToShow({
+      data: liveCommentsQ.data,
+      loading: liveCommentsQ.loading,
+      nativePostId: selectedNativeId,
+      known: knownComments.has(baseSelected.id),
+    });
     if (!list) return;
     const mapped: SocialComment[] = list.map((c) => ({
       id: c.id,
@@ -578,16 +594,67 @@ function SocialImpl() {
       }
       return { ...prev, [baseSelected.id]: { comments: mapped } };
     });
-    setLoadedCommentsFor(baseSelected.id);
-  }, [selectedNativeId, liveCommentsQ.data, liveCommentsQ.loading, baseSelected]);
+    const id = baseSelected.id;
+    setKnownComments((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+  }, [selectedNativeId, liveCommentsQ.data, liveCommentsQ.loading, baseSelected, knownComments]);
 
-  // Whether the comments visible in the side panel are fresh for the
-  // selected post. Drives the skeleton during post-to-post navigation.
-  // A post with no native id has no comments to ask for, so nothing loads.
+  // Whether there are comments to show for the selected post; the skeleton
+  // shows until then. A post with no native id has no comments to ask for,
+  // so nothing loads.
   const commentsAreFresh =
     !selectedNativeId ||
     liveCommentsQ.error !== null ||
-    (loadedCommentsFor === baseSelected?.id && !liveCommentsQ.loading);
+    (baseSelected !== null && knownComments.has(baseSelected.id));
+
+  /* ── Asking for comments early ────────────────────────────────────────── */
+  const queryClient = useQueryClient();
+  const warmComments = useCallback(
+    (platform: SocialPlatform, nativePostId: string) => {
+      // A failed warm-up is not an error anyone asked about; opening the post
+      // asks again and reports it then.
+      void prefetchFetch(queryClient, commentsPath(platform, nativePostId), { staleMs: COMMENTS_STALE_MS }).catch(() => undefined);
+    },
+    [queryClient],
+  );
+  // After a comment is posted or deleted the cached list is out of date:
+  // the next visit to that post fetches again instead of reusing it.
+  const markCommentsStale = useCallback(
+    (platform: SocialPlatform, nativePostId: string | null | undefined) => {
+      if (!nativePostId) return;
+      void queryClient.invalidateQueries({ queryKey: fetchQueryKey(commentsPath(platform, nativePostId)), refetchType: "none" });
+    },
+    [queryClient],
+  );
+
+  // The first few posts of the feed, as soon as it is on screen.
+  const topTargets = useMemo(
+    () => prefetchTargets(feed, baseSelected?.id ?? null, (id) => nativeIdByPost.get(id)).join("\n"),
+    [feed, baseSelected?.id, nativeIdByPost],
+  );
+  // Once each per visit to the screen: without this, every change of
+  // selection after the reuse window would ask for the same three again.
+  const warmedTop = useRef(new Set<string>());
+  useEffect(() => {
+    if (platform === "tiktok" || !topTargets) return;
+    for (const nativePostId of topTargets.split("\n")) {
+      if (warmedTop.current.has(nativePostId)) continue;
+      warmedTop.current.add(nativePostId);
+      warmComments(platform, nativePostId);
+    }
+  }, [platform, topTargets, warmComments]);
+
+  // A post the pointer rests on. Sweeping across the list asks for nothing.
+  const hoverTimer = useRef<number | null>(null);
+  const hoverPost = (post: SocialPost, hovering: boolean) => {
+    if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+    const nativePostId = nativeIdByPost.get(post.id);
+    if (!hovering || !nativePostId || post.id === baseSelected?.id) return;
+    hoverTimer.current = window.setTimeout(() => warmComments(post.platform, nativePostId), HOVER_PREFETCH_MS);
+  };
+  useEffect(() => () => {
+    if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current);
+  }, []);
 
   // Apply overrides on top of the base selected post.
   const selected: SocialPost | null = useMemo(() => {
@@ -645,8 +712,11 @@ function SocialImpl() {
     writeComments(postId, after);
     if (isLocalOnly) return; // never made it to the platform, nothing to call
     if (!liveFbPostIds.has(postId) && !liveIgPostIds.has(postId)) return;
+    const platformOfPost = selected.platform;
+    const nativePostId = nativeIdByPost.get(postId);
     zernioDeleteMut
       .mutate({ commentId: c.id, accountId: c.accountId ?? undefined })
+      .then(() => markCommentsStale(platformOfPost, nativePostId))
       .catch(() => {
         // Restore on failure so the operator sees the comment didn't actually delete.
         writeComments(postId, before);
@@ -759,8 +829,11 @@ function SocialImpl() {
           message: body,
           accountId: ownAccountId!,
         });
+    const platformOfPost = selected.platform;
+    const nativePostId = nativeIdByPost.get(postId);
     request
       .then((res) => {
+        markCommentsStale(platformOfPost, nativePostId);
         if (res.id) {
           setOverrides((prev) => {
             const list = prev[postId]?.comments ?? [];
@@ -810,6 +883,7 @@ function SocialImpl() {
         comments={getCurrentComments(post).length || post.commentCount || 0}
         active={selected?.id === post.id}
         onSelect={() => selectPost(post.id)}
+        onHover={(hovering) => hoverPost(post, hovering)}
         tx={tx}
       />
     );
