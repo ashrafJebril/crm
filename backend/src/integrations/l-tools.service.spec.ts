@@ -80,6 +80,19 @@ describe("LToolsService", () => {
     );
   });
 
+  it("reads a tool's call log from l", async () => {
+    const CALL = { id: "c1", tool_name: "weather", ok: true };
+    client.request.mockResolvedValue([CALL]);
+    expect(await svc.calls("ws-1", "tool-1")).toEqual([CALL]);
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/tools/tool-1/calls");
+  });
+
+  it("returns no calls for an unlinked workspace", async () => {
+    prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
+    expect(await svc.calls("ws-1", "tool-1")).toEqual([]);
+    expect(client.request).not.toHaveBeenCalled();
+  });
+
   it("throws when binding on an unlinked workspace", async () => {
     prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
     await expect(svc.bind("ws-1", "tool-1")).rejects.toBeInstanceOf(ServiceUnavailableException);

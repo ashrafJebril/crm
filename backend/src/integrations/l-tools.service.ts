@@ -19,6 +19,20 @@ export interface LToolRow extends LTool {
   bound: boolean;
 }
 
+/** One call the agent made to a tool or MCP server tool, as l logged it. */
+export interface LToolCall {
+  id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  ok: boolean;
+  status_code: number | null;
+  duration_ms: number;
+  result: string;
+  error: string | null;
+  test_run: boolean;
+  created_at: string;
+}
+
 export interface CreateLToolInput {
   name: string;
   description: string;
@@ -57,6 +71,15 @@ export class LToolsService {
     ]);
     const boundIds = new Set(boundTools.map((t) => t.id));
     return { connected: true, tools: tools.map((t) => ({ ...t, bound: boundIds.has(t.id) })) };
+  }
+
+  /** The tool's recent calls (last 30 days, newest first), from l. */
+  async calls(workspaceId: string, toolId: string): Promise<LToolCall[]> {
+    const lWorkspaceId = await this.requireLWorkspaceId(workspaceId);
+    if (!lWorkspaceId) return [];
+    return this.client.request<LToolCall[]>(
+      `/workspaces/${lWorkspaceId}/tools/${encodeURIComponent(toolId)}/calls`,
+    );
   }
 
   async create(workspaceId: string, input: CreateLToolInput): Promise<LTool> {

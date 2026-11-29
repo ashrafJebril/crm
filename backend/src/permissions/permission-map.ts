@@ -459,6 +459,7 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /integrations/l/tools": "agent.view",
   "POST /integrations/l/tools": "agent.create",
   "DELETE /integrations/l/tools/:toolId": "agent.delete",
+  "GET /integrations/l/tools/:toolId/calls": "agent.view",
   "POST /integrations/l/tools/:toolId/binding": "agent.update",
   "DELETE /integrations/l/tools/:toolId/binding": "agent.update",
   "GET /ai/knowledge/status": "knowledge.view",
@@ -534,6 +535,7 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /integrations/l/mcp-servers": "connectors.view",
   "POST /integrations/l/mcp-servers": "connectors.create",
   "DELETE /integrations/l/mcp-servers/:serverId": "connectors.delete",
+  "GET /integrations/l/mcp-servers/:serverId/calls": "connectors.view",
   // SP-23: the connectors gallery. Switching a WRITE tool on additionally
   // needs connectors.manage (checked in the service, ruling 11). The proxy is
   // public behind its own bearer guard (ConnectorProxyGuard).

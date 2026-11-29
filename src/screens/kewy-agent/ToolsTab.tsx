@@ -7,6 +7,7 @@ import { Modal } from "@/components/Modal";
 import { Toggle } from "@/components/Toggle";
 import { IconPlus, IconBolt } from "@/icons";
 import { parseToolJson, type JsonField } from "./toolJson";
+import { ToolCallLog } from "./ToolCallLog";
 
 interface LTool {
   id: string;
@@ -44,6 +45,7 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
   const listQ = useFetch<LToolList>("/integrations/l/tools");
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [logsFor, setLogsFor] = useState<LTool | null>(null);
 
   const createMut = useMutation<CreateToolInput, LTool>((input) => api.post("/integrations/l/tools", input));
   const deleteMut = useMutation<{ id: string }, { ok: true }>(({ id }) => api.delete(`/integrations/l/tools/${id}`));
@@ -171,6 +173,9 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
             </div>
             <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{toolRow.description}</div>
           </div>
+          <button type="button" className="btn ghost sm" onClick={() => setLogsFor(toolRow)}>
+            {tx("Logs", "السجل")}
+          </button>
           {canEdit && (
             <>
               <Toggle on={toolRow.bound} onChange={(on) => onToggle(toolRow.id, on)} />
@@ -181,6 +186,15 @@ export function ToolsTab({ tx, canEdit }: { tx: Tx; canEdit: boolean }) {
           )}
         </div>
       ))}
+
+      {logsFor && (
+        <ToolCallLog
+          tx={tx}
+          title={tx(`Logs · ${logsFor.name}`, `السجل · ${logsFor.name}`)}
+          path={`/integrations/l/tools/${logsFor.id}/calls`}
+          onClose={() => setLogsFor(null)}
+        />
+      )}
 
       {showAdd && (
         <Modal onClose={() => setShowAdd(false)} label={tx("Add tool", "إضافة أداة")}>
