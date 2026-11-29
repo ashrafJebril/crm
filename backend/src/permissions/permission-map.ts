@@ -469,6 +469,12 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "POST /ai/knowledge/sync": "knowledge.update",
   "GET /ai/knowledge/sync-enabled": "knowledge.view",
   "POST /ai/knowledge/sync-enabled": "knowledge.update",
+  // AI flag and train (proxy to l).
+  "POST /training/flags": "conversations.update", // a mutation: viewers (conversations.view only) cannot flag
+  "GET /training/flags": "knowledge.view",
+  "POST /training/flags/:id/train": "knowledge.update",
+  "POST /training/flags/:id/dismiss": "knowledge.update",
+  "PATCH /training/corrections/:id": "knowledge.update",
   "GET /integrations/l/knowledge": "knowledge.view",
   "POST /integrations/l/knowledge": "knowledge.create",
   "DELETE /integrations/l/knowledge/:documentId": "knowledge.delete",

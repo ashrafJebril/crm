@@ -11,9 +11,12 @@ describe("agent page tab selection", () => {
   });
 
   it("the first tab the member can open, in page order", () => {
-    expect(availableAgentTabs(can("agent.view", "agent.update", "knowledge.view", "connectors.view"))).toEqual(["settings", "try", "skills", "knowledge", "tools", "connectors"]);
+    expect(availableAgentTabs(can("agent.view", "agent.update", "knowledge.view", "connectors.view"))).toEqual(["settings", "try", "skills", "knowledge", "training", "tools", "connectors"]);
     // SP-23: Connectors is gated on connectors.view (the agent role has none).
-    expect(availableAgentTabs(can("agent.view", "agent.update", "knowledge.view"))).toEqual(["settings", "try", "skills", "knowledge", "tools"]);
+    expect(availableAgentTabs(can("agent.view", "agent.update", "knowledge.view"))).toEqual(["settings", "try", "skills", "knowledge", "training", "tools"]);
+    expect(availableAgentTabs(can("knowledge.view"))).toEqual(["knowledge", "training", "tools"]);
+    // Training needs knowledge.view.
+    expect(availableAgentTabs(can("agent.view"))).not.toContain("training");
     expect(pickAgentTab({ loading: false, available: availableAgentTabs(can("knowledge.view")) })).toBe("knowledge");
     expect(pickAgentTab({ loading: false, available: availableAgentTabs(can()) })).toBe("tools");
   });

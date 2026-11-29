@@ -418,6 +418,8 @@ export interface Message {
    * suffix means the reply was logged for review and never delivered.
    */
   agent?: string | null;
+  /** The id of this reply on the Kewy AI platform (l); set on AI replies, needed to flag one. */
+  lMessageId?: string | null;
   metaMessageId?: string | null;
   deliveryStatus?: DeliveryStatus | null;
   deliveryStatusAt?: string | null;

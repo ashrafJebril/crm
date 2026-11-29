@@ -2,19 +2,25 @@ interface ToggleProps {
   on: boolean;
   onChange: (v: boolean) => void;
   label?: string;
+  disabled?: boolean;
 }
 
-export const Toggle = ({ on, onChange, label }: ToggleProps) => (
+export const Toggle = ({ on, onChange, label, disabled }: ToggleProps) => (
   <button
     type="button"
+    role="switch"
+    aria-checked={on}
+    aria-label={label}
+    disabled={disabled}
     onClick={() => onChange(!on)}
     style={{
+      opacity: disabled ? 0.5 : 1,
       display: "flex",
       alignItems: "center",
       gap: 8,
       background: "transparent",
       border: 0,
-      cursor: "pointer",
+      cursor: disabled ? "not-allowed" : "pointer",
       color: "inherit",
       padding: 0,
     }}

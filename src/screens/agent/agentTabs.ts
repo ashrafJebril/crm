@@ -9,7 +9,7 @@
 // SP-23: "connectors" (connectors.view) replaces "mcp"; the legacy direct MCP
 // servers live under Connectors → Advanced (ruling 9). An old `?tab=mcp` link
 // opens Connectors.
-export const AGENT_TABS = ["settings", "try", "skills", "knowledge", "tools", "connectors"] as const;
+export const AGENT_TABS = ["settings", "try", "skills", "knowledge", "training", "tools", "connectors"] as const;
 export type AgentTab = (typeof AGENT_TABS)[number];
 
 export function isAgentTab(v: unknown): v is AgentTab {
@@ -25,7 +25,7 @@ export function availableAgentTabs(can: (p: "agent.view" | "agent.update" | "kno
     ...(can("agent.view") ? (["settings"] as const) : []),
     ...(can("agent.update") ? (["try"] as const) : []),
     ...(can("agent.view") ? (["skills"] as const) : []),
-    ...(can("knowledge.view") ? (["knowledge"] as const) : []),
+    ...(can("knowledge.view") ? (["knowledge", "training"] as const) : []),
     "tools",
     ...(can("connectors.view") ? (["connectors"] as const) : []),
   ];
