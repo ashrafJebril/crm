@@ -16,7 +16,7 @@ export class TrainFlagDto {
 }
 
 export class UpdateCorrectionDto {
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(4000) rule?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(1000) rule?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(4000) correctReply?: string;
   @IsOptional() @IsBoolean() enabled?: boolean;
 }

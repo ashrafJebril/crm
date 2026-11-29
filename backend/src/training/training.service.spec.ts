@@ -51,6 +51,7 @@ describe("TrainingService", () => {
       method: "POST",
       body: { message_id: "lm-1", reason: "wrong price", flagged_by_id: "u1", flagged_by_name: "Sara" },
       passErrors: "training.",
+      timeoutMs: 15_000,
     });
   });
 
@@ -81,14 +82,42 @@ describe("TrainingService", () => {
 
   it("lists nothing and does not call l when the workspace is not linked", async () => {
     prisma.workspace.findUnique.mockResolvedValue({ lWorkspaceId: null });
-    expect(await svc.list("ws-1", "open")).toEqual({ connected: false, flags: [] });
+    expect(await svc.list("ws-1", VIEWER, "open")).toEqual({ connected: false, flags: [] });
     expect(client.request).not.toHaveBeenCalled();
   });
 
   it("lists flags from l, filtered by status", async () => {
     client.request.mockResolvedValue([FLAG]);
-    expect(await svc.list("ws-1", "open")).toEqual({ connected: true, flags: [FLAG] });
-    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/flags?status=open", { passErrors: "training." });
+    expect(await svc.list("ws-1", VIEWER, "open")).toEqual({ connected: true, flags: [FLAG] });
+    expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/flags?status=open", { passErrors: "training.", timeoutMs: 15_000 });
+  });
+
+  it("falls back to 'Team member' when the user has no name", async () => {
+    prisma.user.findUnique.mockResolvedValue({ name: "  " });
+    await svc.flag("ws-1", VIEWER, { messageId: "m1" });
+    expect(client.request.mock.calls[0][1].body.flagged_by_name).toBe("Team member");
+  });
+
+  it("hides flags from conversations a restricted viewer cannot see", async () => {
+    const F = (id: string, m: string | null) => ({ ...FLAG, id, message_id: m });
+    client.request.mockResolvedValue([F("a", "lm-1"), F("b", "lm-2"), F("c", null)]);
+    perms.conversationScope.mockResolvedValue({ assigneeId: "u1" });
+    prisma.message.findMany = jest.fn().mockResolvedValue([{ lMessageId: "lm-1" }]);
+    const res = await svc.list("ws-1", VIEWER, "open");
+    expect(res.flags.map((f: any) => f.id)).toEqual(["a"]);
+    expect(prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { workspaceId: "ws-1", lMessageId: { in: ["lm-1", "lm-2"] }, conversation: { assigneeId: "u1" } },
+      }),
+    );
+  });
+
+  it("returns everything with no message query for a bypass viewer", async () => {
+    client.request.mockResolvedValue([{ ...FLAG, message_id: null }]);
+    prisma.message.findMany = jest.fn();
+    const res = await svc.list("ws-1", VIEWER, "open");
+    expect(res.flags).toHaveLength(1);
+    expect(prisma.message.findMany).not.toHaveBeenCalled();
   });
 
   it("maps correctReply to correct_reply on train, with a long timeout", async () => {
@@ -106,6 +135,7 @@ describe("TrainingService", () => {
     expect(client.request).toHaveBeenCalledWith("/workspaces/l-ws-1/flags/f1/dismiss", {
       method: "POST",
       passErrors: "training.",
+      timeoutMs: 15_000,
     });
   });
 
@@ -115,6 +145,7 @@ describe("TrainingService", () => {
       method: "PATCH",
       body: { rule: "r", correct_reply: "x", enabled: false },
       passErrors: "training.",
+      timeoutMs: 15_000,
     });
   });
 

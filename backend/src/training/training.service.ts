@@ -17,13 +17,15 @@ export interface LCorrection {
 }
 export interface LFlag {
   id: string;
-  message_id: string;
+  agent_id: string;
+  message_id: string | null;
   trace_id: string | null;
-  customer_message: string | null;
-  bad_reply: string | null;
+  customer_message: string;
+  ai_reply: string;
   reason: string | null;
+  flagged_by_id: string;
+  flagged_by_name: string;
   status: "open" | "trained" | "dismissed" | "promoted";
-  flagged_by_name: string | null;
   created_at: string;
   correction: LCorrection | null;
 }
@@ -31,6 +33,7 @@ export interface LFlag {
 const PASS = "training.";
 /** l drafts the rule with an LLM on train (up to ~20 s); the client has no default timeout. */
 const TRAIN_TIMEOUT_MS = 45_000;
+const CALL_TIMEOUT_MS = 15_000;
 
 function err(status: number, key: string): HttpException {
   return new HttpException({ statusCode: status, message: key }, status);
@@ -76,17 +79,34 @@ export class TrainingService {
         message_id: msg.lMessageId,
         reason: dto.reason,
         flagged_by_id: userId,
-        flagged_by_name: user?.name ?? null,
+        flagged_by_name: user?.name?.trim() || "Team member",
       },
       passErrors: PASS,
+      timeoutMs: CALL_TIMEOUT_MS,
     });
   }
 
-  async list(workspaceId: string, status?: string): Promise<{ connected: boolean; flags: LFlag[] }> {
+  async list(workspaceId: string, viewer: Viewer, status?: string): Promise<{ connected: boolean; flags: LFlag[] }> {
     const lid = await this.lWorkspaceId(workspaceId);
     if (!lid) return { connected: false, flags: [] };
     const qs = status ? `?status=${encodeURIComponent(status)}` : "";
-    const flags = await this.client.request<LFlag[]>(`/workspaces/${lid}/flags${qs}`, { passErrors: PASS });
+    let flags = await this.client.request<LFlag[]>(`/workspaces/${lid}/flags${qs}`, {
+      passErrors: PASS,
+      timeoutMs: CALL_TIMEOUT_MS,
+    });
+    // Flags carry customer text: a restricted viewer only sees flags on messages in conversations they may see.
+    const scope = await this.perms.conversationScope(workspaceId, viewer);
+    if (Object.keys(scope).length > 0) {
+      const ids = flags.map((f) => f.message_id).filter((m): m is string => !!m);
+      const rows = ids.length
+        ? await this.prisma.message.findMany({
+            where: { workspaceId, lMessageId: { in: ids }, conversation: scope },
+            select: { lMessageId: true },
+          })
+        : [];
+      const visible = new Set(rows.map((r) => r.lMessageId));
+      flags = flags.filter((f) => f.message_id !== null && visible.has(f.message_id));
+    }
     return { connected: true, flags };
   }
 
@@ -105,6 +125,7 @@ export class TrainingService {
     return this.client.request<LFlag>(`/workspaces/${lid}/flags/${encodeURIComponent(flagId)}/dismiss`, {
       method: "POST",
       passErrors: PASS,
+      timeoutMs: CALL_TIMEOUT_MS,
     });
   }
 
@@ -118,6 +139,7 @@ export class TrainingService {
       method: "PATCH",
       body,
       passErrors: PASS,
+      timeoutMs: CALL_TIMEOUT_MS,
     });
   }
 }
