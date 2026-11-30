@@ -84,6 +84,9 @@ describe("HjzClientSyncService.pushContact", () => {
 
   it("is inert when HJZ is not configured", async () => {
     delete process.env.HJZ_API_URL;
+    // The base URL may also come from HJZ_OUTBOUND_URL, which a developer's
+    // .env can set (the Prisma client loads it into the test process).
+    delete process.env.HJZ_OUTBOUND_URL;
     await expect(svc.pushContact("ct-1")).resolves.toBe(false);
     expect(raw.contact.findUnique).not.toHaveBeenCalled();
   });

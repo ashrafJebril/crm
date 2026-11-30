@@ -87,7 +87,7 @@ import {
   markReadAndPatch, threadFor,
 } from "./inbox/inboxCache";
 import { PANE_CONV_PARAM, PANE_DETAILS_PARAM, PANE_STATE_KEY, detailsAsSheet, inboxPane, paneFromHash } from "./inbox/inboxPane";
-import { attachmentView, fileLabel, messageBodyView, opensInBrowser, type AttachmentView } from "./inbox/messageMedia";
+import { attachmentView, bodySegments, fileLabel, messageBodyView, opensInBrowser, previewLabel, type AttachmentView } from "./inbox/messageMedia";
 import { FollowUpButton } from "./inbox/FollowUpButton";
 import { followUpContactId } from "./inbox/followUpGate";
 import { useDialogFocus } from "@/lib/useDialogFocus";
@@ -1070,7 +1070,7 @@ function InboxList({
                   {prefix ? (
                     <span className="ix-pv-from">{prefix === "you" ? tx("You:", "أنت:") : tx("AI:", "الذكاء:")} </span>
                   ) : null}
-                  {c.preview}
+                  {previewLabel(c.preview, tx)}
                 </div>
                 {c.adSource && (
                   <div style={{ marginTop: 4, minWidth: 0, display: "flex" }}>
@@ -1210,6 +1210,7 @@ function Bubble({ m }: BubbleProps) {
   // "[video]"/"[image]" placeholders: hidden when the media renders, an honest
   // "couldn't be loaded" label when it never saved.
   const bodyView = messageBodyView(m.body ?? "", Boolean(m.attach), tx);
+  const cardParts = bodySegments(bodyView.text);
   // Stored `t` strings are inconsistent across ingestion eras (some local,
   // some UTC — one thread showed 14:26 above 11:36). createdAt is the truth;
   // render it in the viewer's own timezone, falling back to `t` only for
@@ -1298,6 +1299,36 @@ function Bubble({ m }: BubbleProps) {
             </span>
           ) : bodyView.missing ? (
             <span style={{ fontStyle: "italic", color: "var(--ink-3)" }}>{bodyView.missing}</span>
+          ) : cardParts ? (
+            // An Instagram/Messenger card: its words, then its buttons. A
+            // button only shows what the card offered; a link button opens.
+            cardParts.map((part, i) =>
+              part.kind === "text" ? (
+                <div key={i}>{part.text}</div>
+              ) : (
+                <div
+                  key={i}
+                  title={part.url ? undefined : tx("A button on this card", "زر في هذه البطاقة")}
+                  style={{
+                    marginTop: 7,
+                    padding: "6px 12px",
+                    borderRadius: 9,
+                    border: `1px solid ${isOut ? "var(--bubble-out-line)" : "var(--bubble-in-line)"}`,
+                    textAlign: "center",
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                  }}
+                >
+                  {part.url ? (
+                    <a href={part.url} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>
+                      {part.label} ↗
+                    </a>
+                  ) : (
+                    part.label
+                  )}
+                </div>
+              ),
+            )
           ) : (
             bodyView.text
           )}

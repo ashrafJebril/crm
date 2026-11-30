@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attachmentView, fileLabel, messageBodyView, opensInBrowser, placeholderKind } from "./messageMedia";
+import { attachmentView, bodySegments, fileLabel, messageBodyView, opensInBrowser, placeholderKind, previewLabel } from "./messageMedia";
 
 const en = (e: string) => e;
 const ar = (_e: string, a: string) => a;
@@ -29,6 +29,67 @@ describe("messageBodyView", () => {
     expect(messageBodyView("[video]", false, en).missing).toMatch(/Video couldn't be loaded/);
     expect(messageBodyView("[video]", false, ar).missing).toMatch(/تعذّر تحميل الفيديو/);
     expect(messageBodyView("[image]", false, en).missing).toMatch(/Image couldn't be loaded/);
+  });
+});
+
+describe("content the provider does not hand over", () => {
+  it("names an Instagram card instead of showing [template]", () => {
+    expect(placeholderKind("[template]")).toBe("template");
+    const view = messageBodyView("[template]", false, en);
+    expect(view.text).toBe("");
+    expect(view.missing).toMatch(/Interactive card/);
+    expect(messageBodyView("[template]", false, ar).missing).toMatch(/بطاقة تفاعلية/);
+  });
+
+  it("names view-once media, and a shared post whose file never saved", () => {
+    expect(messageBodyView("[ephemeral]", false, en).missing).toMatch(/View-once/);
+    expect(messageBodyView("[share]", false, en).missing).toMatch(/Shared post couldn't be loaded/);
+  });
+
+  it("hides the [share] placeholder when the shared post renders", () => {
+    expect(messageBodyView("[share]", true, en)).toEqual({ text: "" });
+  });
+});
+
+describe("bodySegments", () => {
+  it("splits a stored card into its words and buttons, in order", () => {
+    expect(bodySegments("Welcome 🫡\n\nTap below\n🔘 Send link")).toEqual([
+      { kind: "text", text: "Welcome 🫡\n\nTap below" },
+      { kind: "button", label: "Send link", url: null },
+    ]);
+    expect(bodySegments("Here it is\n🔗 Full guide https://example.com/g?a=1")).toEqual([
+      { kind: "text", text: "Here it is" },
+      { kind: "button", label: "Full guide", url: "https://example.com/g?a=1" },
+    ]);
+  });
+
+  it("uses the link itself as the label when the button has no title", () => {
+    expect(bodySegments("🔗 https://example.com")).toEqual([
+      { kind: "button", label: "https://example.com", url: "https://example.com" },
+    ]);
+  });
+
+  it("leaves ordinary text alone", () => {
+    expect(bodySegments("hello\nthere")).toBeNull();
+    expect(bodySegments("a 🔘 in the middle")).toBeNull();
+    expect(bodySegments("")).toBeNull();
+    expect(bodySegments(undefined)).toBeNull();
+  });
+});
+
+describe("previewLabel", () => {
+  it("names a stored placeholder in the conversation list", () => {
+    expect(previewLabel("[template]", en)).toBe("🧩 Interactive card");
+    expect(previewLabel("[template]", ar)).toBe("🧩 بطاقة تفاعلية");
+    expect(previewLabel("[image]", en)).toBe("📷 Photo");
+    expect(previewLabel("[document]", en)).toBe("📎 File");
+  });
+
+  it("leaves ordinary text, and text that only mentions a placeholder, unchanged", () => {
+    expect(previewLabel("مرحبا", en)).toBe("مرحبا");
+    expect(previewLabel("see [template] here", en)).toBe("see [template] here");
+    expect(previewLabel("", en)).toBe("");
+    expect(previewLabel(undefined, en)).toBe("");
   });
 });
 

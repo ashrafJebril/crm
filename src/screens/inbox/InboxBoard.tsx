@@ -26,6 +26,7 @@ import {
 import { isLiveThreadId } from "./ConversationActions";
 import { EscalateDialog } from "./EscalateDialog";
 import { LabelChips } from "./LabelChips";
+import { previewLabel } from "./messageMedia";
 import { useConversationPatch } from "./useConversationPatch";
 
 /** Kanban over the filtered + sorted list. Drag and drop on @dnd-kit, set up like the pipeline board. */
@@ -142,6 +143,7 @@ export function InboxBoard({
                   labelById={labelById}
                   liveTip={liveTip}
                   onOpen={onOpen}
+                  tx={tx}
                 />
               ))}
             </Column>
@@ -154,6 +156,7 @@ export function InboxBoard({
               contact={contactById.get(dragged.contactId)}
               member={dragged.assigneeId ? teamById.get(dragged.assigneeId) : undefined}
               labelById={labelById}
+              tx={tx}
             />
           ) : null}
         </DragOverlay>
@@ -219,6 +222,7 @@ function Card({
   labelById,
   liveTip,
   onOpen,
+  tx,
 }: {
   conv: Conversation;
   contact?: Contact;
@@ -226,6 +230,7 @@ function Card({
   labelById: Map<string, ConversationLabel>;
   liveTip: string;
   onOpen: (id: string) => void;
+  tx: Tx;
 }) {
   const live = isLiveThreadId(conv.id);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -249,7 +254,7 @@ function Card({
         cursor: live ? "pointer" : isDragging ? "grabbing" : "grab",
       }}
     >
-      <CardBody conv={conv} contact={contact} member={member} labelById={labelById} />
+      <CardBody conv={conv} contact={contact} member={member} labelById={labelById} tx={tx} />
     </div>
   );
 }
@@ -259,11 +264,13 @@ function CardBody({
   contact,
   member,
   labelById,
+  tx,
 }: {
   conv: Conversation;
   contact?: Contact;
   member?: TeamMember;
   labelById: Map<string, ConversationLabel>;
+  tx: Tx;
 }) {
   return (
     <article
@@ -305,7 +312,7 @@ function CardBody({
           whiteSpace: "nowrap",
         }}
       >
-        {c.preview}
+        {previewLabel(c.preview, tx)}
       </span>
       {c.escalated && c.escalateReason && (
         <span

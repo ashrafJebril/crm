@@ -47,6 +47,7 @@ import { RecipientTrackerService } from "../campaigns/tracking/recipient-tracker
 import { CampaignReplyAttributor } from "../campaigns/tracking/reply-attributor.service";
 import { AdReferralService } from "../ad-attribution/ad-referral.service";
 import { zernioReplyParts } from "../campaigns/tracking/inbound-reply";
+import { cardSenders, cardText, hasButtonLine, tapOf, tappedTheirCard } from "./zernio-cards";
 import { HealthCheckTrigger } from "../channels/health/health-check-trigger";
 import { defaultZernioWhatsappAccountId } from "../channels/default-channel";
 import { applyTemplateProviderStatus } from "../templates/templates.service";
@@ -2032,14 +2033,35 @@ export class ZernioService {
     accountId: string,
     channel: string,
     opts: { refreshSummary?: "always" | "if-inserted" } = {},
-  ): Promise<{ inserted: number; skipped: number; attachmentsSaved: number }> {
-    const out = { inserted: 0, skipped: 0, attachmentsSaved: 0 };
+  ): Promise<{ inserted: number; skipped: number; attachmentsSaved: number; repaired: number }> {
+    const out = { inserted: 0, skipped: 0, attachmentsSaved: 0, repaired: 0 };
     const zMsgs = await this.client.getMessages(zernioConvId, accountId);
     const existing = await this.prisma.message.findMany({
       where: { workspaceId, conversationId },
-      select: { metaMessageId: true, body: true, from: true, createdAt: true },
+      select: { id: true, metaMessageId: true, body: true, from: true, createdAt: true },
     });
-    const byMeta = new Set(existing.map((m) => m.metaMessageId).filter(Boolean));
+    const byMeta = new Map(
+      existing.filter((m) => m.metaMessageId).map((m) => [m.metaMessageId as string, m]),
+    );
+    // Cards and the taps that answer them (see zernio-cards.ts). A row stored
+    // before cards were read holds "[template]", and a tap on THEIR card was
+    // filed as the customer's: both are put right in place, once each.
+    const senders = cardSenders(zMsgs);
+    const zIds = new Set(zMsgs.map((m) => m.id ?? m._id).filter(Boolean));
+    const repairedIds = new Set<string>();
+    const repair = async (
+      row: (typeof existing)[number],
+      want: { from: string; body: string; card: boolean; ourTap: boolean; placeholder: string },
+    ) => {
+      const data: { body?: string; from?: string } = {};
+      if (want.card && row.body === want.placeholder) data.body = want.body;
+      if (want.ourTap && row.from === "them") data.from = want.from;
+      repairedIds.add(row.id);
+      if (!data.body && !data.from) return;
+      await this.prisma.message.update({ where: { id: row.id }, data });
+      Object.assign(row, data);
+      out.repaired++;
+    };
 
     // Split into plain rows (batched in one createMany) and rows with an
     // attachment to download (created individually).
@@ -2052,14 +2074,34 @@ export class ZernioService {
     for (const m of zMsgs) {
       if (m.isDeleted) { out.skipped++; continue; }
       const mid = m.id ?? m._id ?? null;
-      if (mid && byMeta.has(mid)) { out.skipped++; continue; }
-      const from = m.direction === "incoming" ? "them" : "human";
+      const zFrom = m.direction === "incoming" ? "them" : "human";
+      // A tap on a card THEY sent is ours, whatever direction Zernio gives it.
+      const ourTap = zFrom === "them" && tappedTheirCard(m, senders);
+      const from = ourTap ? "human" : zFrom;
       const attachment = m.attachments?.[0];
-      const body =
-        (m.message ?? m.text ?? m.body ?? "").trim() ||
-        (attachment ? `[${attachment.type ?? "attachment"}]` : "");
+      const placeholder = attachment ? `[${attachment.type ?? "attachment"}]` : "";
+      const card = cardText(attachment);
+      const body = (m.message ?? m.text ?? m.body ?? "").trim() || card || placeholder;
+      const want = { from, body, card: !!card && body === card, ourTap, placeholder };
+      const held = mid ? byMeta.get(mid) : undefined;
+      if (held) { await repair(held, want); out.skipped++; continue; }
       if (!body) { out.skipped++; continue; }
       const at = new Date(m.sentAt ?? m.createdAt ?? Date.now());
+      // A webhook-era row of this card or tap, stored the old way: the closest
+      // one in time that no other message owns.
+      if (want.card || ourTap) {
+        const near = (e: (typeof existing)[number]) => Math.abs(e.createdAt.getTime() - at.getTime());
+        const stale = existing
+          .filter(
+            (e) =>
+              !repairedIds.has(e.id) &&
+              !(e.metaMessageId && zIds.has(e.metaMessageId)) &&
+              near(e) < 120_000 &&
+              (want.card ? e.from === from && e.body === placeholder : e.from === "them" && e.body === body),
+          )
+          .sort((a, b) => near(a) - near(b))[0];
+        if (stale) { await repair(stale, want); out.skipped++; continue; }
+      }
       // Webhook-era rows carry Zernio-internal ids, so the id check above
       // misses them — same author + same text within 2 minutes is a dupe.
       const fuzzyDup = existing.some(
@@ -2099,7 +2141,7 @@ export class ZernioService {
     }
 
     // The on-demand import leaves a thread it added nothing to untouched.
-    if (opts.refreshSummary === "if-inserted" && out.inserted === 0) return out;
+    if (opts.refreshSummary === "if-inserted" && out.inserted === 0 && out.repaired === 0) return out;
 
     // Refresh the thread summary from the newest message we now hold.
     const latest = await this.prisma.message.findFirst({
@@ -2572,6 +2614,83 @@ export class ZernioService {
     }
   }
 
+  /**
+   * A card's text read back from Zernio's REST messages, for a webhook that
+   * delivered the card without its content. "" when it has none or the read
+   * fails: the message is then stored with its placeholder, as before.
+   */
+  private async cardFromRest(
+    zernioConvId: string,
+    accountId: string,
+    ids: Array<string | null | undefined>,
+  ): Promise<string> {
+    const wanted = new Set(ids.filter((x): x is string => !!x));
+    if (wanted.size === 0) return "";
+    try {
+      const msgs = await this.client.getMessages(zernioConvId, accountId);
+      const hit = msgs.find((m) => wanted.has(m.id ?? "") || wanted.has(m._id ?? ""));
+      return cardText(hit?.attachments?.[0]);
+    } catch (e) {
+      this.log.warn(`Zernio card read failed (conv=${zernioConvId}): ${(e as Error).message}`);
+      return "";
+    }
+  }
+
+  /**
+   * True when this text is a tap on a button of a card the OTHER account sent
+   * in this thread, so the tap is ours. With tap metadata, any of their recent
+   * cards may offer the button; without it (the webhook's metadata keys are
+   * undocumented) only the card they sent last counts, so an ordinary short
+   * message is never mistaken for a tap. Instagram and Messenger only: a
+   * WhatsApp tap answers our own template. Never throws.
+   */
+  private async tappedTheirButton(
+    workspaceId: string,
+    channel: string,
+    participantId: string,
+    text: string,
+    tap: { title: string | null; payload: string | null } | null,
+  ): Promise<boolean> {
+    if (channel !== "instagram" && channel !== "facebook") return false;
+    const title = (tap?.title ?? text).trim();
+    // Meta caps a button title at 20 characters; anything long is prose.
+    if (!participantId || !title || (!tap && (title.length > 40 || title.includes("\n")))) return false;
+    try {
+      const contact = await this.prisma.contact.findUnique({
+        where: {
+          workspaceId_externalSource_externalId: { workspaceId, externalSource: channel, externalId: participantId },
+        },
+        select: { id: true },
+      });
+      if (!contact) return false;
+      const convs = await this.prisma.conversation.findMany({
+        where: { workspaceId, contactId: contact.id, channel },
+        select: { id: true },
+      });
+      if (convs.length === 0) return false;
+      const conversationId = { in: convs.map((c) => c.id) };
+      if (!tap) {
+        const last = await this.prisma.message.findFirst({
+          where: { workspaceId, conversationId, from: "them" },
+          orderBy: { createdAt: "desc" },
+          select: { body: true },
+        });
+        return hasButtonLine(last?.body, title);
+      }
+      // A known tap: the newest card offering this button says whose it was.
+      const recent = await this.prisma.message.findMany({
+        where: { workspaceId, conversationId },
+        orderBy: { createdAt: "desc" },
+        take: 40,
+        select: { body: true, from: true },
+      });
+      return recent.find((m) => hasButtonLine(m.body, title))?.from === "them";
+    } catch (e) {
+      this.log.warn(`Zernio tap lookup failed: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
   private async ingestInbound(evt: ZernioWebhookEvent) {
     const accountId = evt.account?.accountId ?? evt.account?.id;
     if (!accountId) {
@@ -2586,11 +2705,10 @@ export class ZernioService {
     // A DM Zernio sent on our behalf is outbound even when `direction` is
     // absent: a comment automation's Private Reply arrived with no direction
     // at all and was filed as if the customer had written it.
-    const isOutbound =
+    const claimedOutbound =
       evt.message?.direction === "outgoing" ||
       !!evt.message?.sentVia ||
       !!evt.message?.automationId;
-    const from = isOutbound ? "human" : "them";
 
     // SP-19: the account's Channel decides the workspace AND the thread, so
     // number B's messages land in B's conversations. A legacy Integration
@@ -2609,8 +2727,16 @@ export class ZernioService {
     // Media-only messages arrive with text: null. Label by attachment type
     // rather than the old catch-all "[whatsapp message]" placeholder.
     const body = (evt.message?.text ?? evt.message?.message)?.trim();
-    const text =
-      body || (attachment ? `[${attachment.type ?? "attachment"}]` : `[${channel} message]`);
+    // Zernio's conversation id — persisted so replies can address the provider
+    // conversation directly instead of re-listing on every send.
+    const zernioConvId = evt.conversation?.id ?? evt.message?.conversationId ?? null;
+    // A card (Instagram/Messenger "template") has no text of its own: its
+    // words and buttons become the body. See zernio-cards.ts.
+    let card = cardText(attachment);
+    // A card is sent by an automation (another account's bot, or Instagram's
+    // own contact card), not typed by a person: it is stored and shown, but
+    // the AI never answers it, or two bots would talk to each other.
+    const isCard = attachment?.type === "template";
 
     // An event with no body, no attachment and no id says nothing and cannot
     // be deduplicated. Three of these were stored as inbound Instagram
@@ -2628,12 +2754,12 @@ export class ZernioService {
     // only identified by the conversation's participant fields.
     const participantId = String(
       evt.conversation?.participantId ??
-        (isOutbound ? "" : evt.message?.sender?.id ?? ""),
+        (claimedOutbound ? "" : evt.message?.sender?.id ?? ""),
     );
     const participantName =
       evt.conversation?.participantName ??
       evt.conversation?.participantUsername ??
-      (isOutbound ? undefined : evt.message?.sender?.name ?? evt.message?.sender?.username);
+      (claimedOutbound ? undefined : evt.message?.sender?.name ?? evt.message?.sender?.username);
 
     if (!participantId) {
       this.log.warn(`Zernio inbound with no participant id (conv=${evt.conversation?.id})`);
@@ -2648,6 +2774,34 @@ export class ZernioService {
       });
       if (seen) return;
     }
+
+    // The webhook is not documented to carry a card's content; the REST
+    // message is. One read, only for a card that arrived empty.
+    if (attachment?.type === "template" && !body && !card && zernioConvId) {
+      card = await this.cardFromRest(zernioConvId, accountId, [
+        evt.message?.platformMessageId,
+        evt.message?.id,
+      ]);
+    }
+    const text =
+      body || card || (attachment ? `[${attachment.type ?? "attachment"}]` : `[${channel} message]`);
+
+    // A tap on a button of a card THEY sent is our own account's doing, though
+    // Zernio reports it as incoming from them (live, 2026-11-30: our account
+    // walked another account's button funnel and every tap was filed as the
+    // customer's, so the thread sat in "Needs reply").
+    const ourTap =
+      !claimedOutbound && !attachment && !!body
+        ? await this.tappedTheirButton(
+            workspaceId,
+            channel,
+            participantId,
+            body,
+            tapOf(evt.message?.metadata, evt.metadata),
+          )
+        : false;
+    const isOutbound = claimedOutbound || ourTap;
+    const from = isOutbound ? "human" : "them";
 
     // Re-host the attachment. Zernio's media URL needs their bearer token, so
     // the browser can't render it directly — we pull the bytes here and store
@@ -2694,10 +2848,6 @@ export class ZernioService {
     const fromComment = isOutbound
       ? false
       : await this.linkCommentLead(workspaceId, channel, participantId, contact.id);
-
-    // Zernio's conversation id — persisted so replies can address the provider
-    // conversation directly instead of re-listing on every send.
-    const zernioConvId = evt.conversation?.id ?? evt.message?.conversationId ?? null;
 
     // Conversation key (SP-19): (workspace, contact, channelId). A legacy
     // null-channel thread is adopted only by the channel it resolves to.
@@ -2833,7 +2983,8 @@ export class ZernioService {
     // auto-replies once someone has switched it into AI mode — and stops while
     // a human has taken it over (aiPausedAt), same as the kewy-ai path below.
     // An escalated thread gets no auto-reply either (as on Telegram/web chat).
-    if (!isOutbound && conv.aiEnabled && !conv.aiPausedAt && !conv.escalated && this.lAgent.enabled) {
+    // Nor does a card (isCard above).
+    if (!isOutbound && !isCard && conv.aiEnabled && !conv.aiPausedAt && !conv.escalated && this.lAgent.enabled) {
       this.queueAgentReply(workspaceId, conv.id, text, contact.id, { media: agentMedia, ownText: body ?? "" });
     }
     // Lifecycle automation (never throws): a customer message opens a ticket
@@ -2878,6 +3029,7 @@ export class ZernioService {
       // An escalated thread waits for a person: no kewy-ai auto-reply either.
       if (
         !isOutbound &&
+        !isCard &&
         conv.aiEnabled &&
         !conv.aiPausedAt &&
         !conv.escalated &&
@@ -3334,9 +3486,10 @@ export interface ZernioWebhookEvent {
     sentVia?: string | null;
     automationId?: string | null;
     attachments?: Array<{
-      type?: string;             // image | video | audio | document
+      type?: string;             // image | video | audio | document | template
       url?: string;              // absolute, behind Zernio's bearer auth
-      payload?: { id?: string; mimeType?: string; sha256?: string };
+      /** A "template" attachment's card sits under `generic` (zernio-cards.ts). */
+      payload?: { id?: string; mimeType?: string; sha256?: string; generic?: { elements?: unknown[] } };
     }>;
     sender?: { id?: string; name?: string; username?: string; contactId?: string };
     sentAt?: string;

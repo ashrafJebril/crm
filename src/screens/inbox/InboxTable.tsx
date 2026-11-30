@@ -12,6 +12,7 @@ import type { Tx } from "@/lib/tx";
 import { Pager } from "../contacts/Pager";
 import { statusLabels } from "./boardLogic";
 import { LabelChips } from "./LabelChips";
+import { previewLabel } from "./messageMedia";
 import { CtwaChip } from "./CtwaChip";
 
 /** Table over the already filtered + sorted inbox list; client-side paging. */
@@ -134,7 +135,7 @@ export function InboxTable({
                     dir="auto"
                     style={{ maxWidth: 260, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
                   >
-                    {c.preview}
+                    {previewLabel(c.preview, tx)}
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>{fmt(c.updatedAt ?? c.lastAt)}</td>
                 </tr>

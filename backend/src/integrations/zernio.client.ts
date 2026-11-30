@@ -1227,8 +1227,11 @@ export interface ZernioMessage {
   attachments?: Array<{
     type?: string;
     url?: string;
-    payload?: { id?: string; mimeType?: string };
+    /** A "template" attachment carries its card here (see zernio-cards.ts). */
+    payload?: { id?: string; mimeType?: string; generic?: { elements?: unknown[] } };
   }>;
+  /** Free-form. A tapped button: `{ postbackTitle, postbackPayload }`. */
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface ZernioPost {

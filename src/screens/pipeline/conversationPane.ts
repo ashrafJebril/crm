@@ -55,6 +55,9 @@ const CHIP: Record<PlaceholderKind, [en: string, ar: string]> = {
   audio: ["Voice message", "رسالة صوتية"],
   file: ["File", "ملف"],
   attachment: ["Attachment", "مرفق"],
+  template: ["Interactive card", "بطاقة تفاعلية"],
+  ephemeral: ["View-once media", "وسائط تُعرض مرة واحدة"],
+  share: ["Shared post", "منشور مُشارَك"],
 };
 
 /**
