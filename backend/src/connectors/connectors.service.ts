@@ -23,7 +23,7 @@ import {
   type ToolAccess,
   type ToolPatchEntry,
 } from "./connector-tools";
-import { CONNECTOR_UPSTREAM, UpstreamAuthError, type ConnectorUpstream } from "./connector-upstream";
+import { CONNECTOR_UPSTREAM, UpstreamAuthError, UpstreamError, type ConnectorUpstream } from "./connector-upstream";
 import { ConnectorAgentService } from "./connector-agent.service";
 import { ConnectorCredentials, openJson, sealJson } from "./connector-credentials";
 import { ConnectorTokenService } from "./connector-token.service";
@@ -31,6 +31,9 @@ import { ConnectorStatusService } from "./connector-status.service";
 import { normalizeOdooUrl } from "./odoo/odoo-client";
 import { ODOO_TOOLS } from "./odoo/odoo-tools";
 import { parseConnectorUrl, redactedUrl, SafeFetchError } from "./safe-fetch";
+
+/** OdooClient's short reason codes the connect form explains. */
+const ODOO_REASON = /^(not_odoo|odoo_error|http_\d{3})$/;
 
 export type ConnectorStatus = "pending" | "active" | "needs_reconnect" | "disconnected";
 
@@ -385,7 +388,14 @@ export class ConnectorsService {
       accountLabel = res.accountLabel ?? null;
     } catch (e) {
       if (e instanceof SafeFetchError && e.code === "unsafe_url") throw connectorError("connectors.unsafe_url", { reason: e.reason });
-      const reason = e instanceof SafeFetchError ? e.reason : e instanceof UpstreamAuthError ? "unauthorized" : "check_failed";
+      const reason =
+        e instanceof SafeFetchError
+          ? e.reason
+          : e instanceof UpstreamAuthError
+            ? "unauthorized"
+            : e instanceof UpstreamError && ODOO_REASON.test(e.reason)
+              ? e.reason
+              : "check_failed";
       this.logger.warn(`odoo connector check failed for ${redactedUrl(url)}: ${reason}`);
       throw connectorError("connectors.check_failed", { reason });
     }

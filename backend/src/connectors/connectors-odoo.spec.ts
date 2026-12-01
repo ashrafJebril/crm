@@ -3,7 +3,7 @@ import { Logger } from "@nestjs/common";
 import { connectorsWorld, WS } from "./__fixtures__/connectors-world";
 import { openJson } from "./connector-credentials";
 import { storedTools } from "./connector-tools";
-import { UpstreamAuthError } from "./connector-upstream";
+import { UpstreamAuthError, UpstreamError } from "./connector-upstream";
 import { ODOO_TOOLS } from "./odoo/odoo-tools";
 
 const fail = (p: Promise<unknown>) => p.then(() => null, (e: any) => ({ status: e.getStatus?.(), body: e.getResponse?.() }));
@@ -101,6 +101,18 @@ describe("connectOdoo", () => {
     const e = await fail(w.service.connectOdoo(WS, "u1", INPUT));
     expect(e).toMatchObject({ status: 400, body: { message: "connectors.check_failed", reason: "unauthorized" } });
     expect(w.db.connector).toHaveLength(0);
+  });
+
+  it("passes Odoo's short reason codes through", async () => {
+    for (const reason of ["not_odoo", "odoo_error", "http_502"]) {
+      const w = world();
+      w.upstream.fail = new UpstreamError(reason);
+      const e = await fail(w.service.connectOdoo(WS, "u1", INPUT));
+      expect(e).toMatchObject({ status: 400, body: { message: "connectors.check_failed", reason } });
+    }
+    const w = world();
+    w.upstream.fail = new UpstreamError("something_else");
+    expect(await fail(w.service.connectOdoo(WS, "u1", INPUT))).toMatchObject({ body: { reason: "check_failed" } });
   });
 
   it("one per workspace", async () => {
