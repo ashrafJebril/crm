@@ -44,8 +44,8 @@ describe("odoo tools", () => {
     expect(calls[0]).toEqual({
       model: "res.partner",
       method: "search_read",
-      args: [["&", ["customer_rank", ">", 0], "|", "|", "|", ["name", "ilike", "sara"], ["email", "ilike", "sara"], ["phone", "ilike", "sara"], ["mobile", "ilike", "sara"]]],
-      kwargs: { fields: ["name", "email", "phone", "mobile", "city", "country_id"], limit: 10 },
+      args: [["|", "|", "|", ["name", "ilike", "sara"], ["email", "ilike", "sara"], ["phone", "ilike", "sara"], ["mobile", "ilike", "sara"]]],
+      kwargs: { fields: ["name", "email", "phone", "mobile", "city", "country_id"], limit: 10, order: "customer_rank desc, name" },
     });
   });
 
@@ -54,7 +54,13 @@ describe("odoo tools", () => {
     await runOdooTool(s, "search_customers", { query: "x" });
     expect(JSON.stringify(calls[0].args)).not.toContain("mobile");
     expect(calls[0].kwargs?.fields).not.toContain("mobile");
-    expect(calls[0].args[0]).toEqual(["&", ["customer_rank", ">", 0], "|", "|", ["name", "ilike", "x"], ["email", "ilike", "x"], ["phone", "ilike", "x"]]);
+    expect(calls[0].args[0]).toEqual(["|", "|", ["name", "ilike", "x"], ["email", "ilike", "x"], ["phone", "ilike", "x"]]);
+  });
+
+  it("orders by name only when customer_rank is missing", async () => {
+    const { s, calls } = fake({ missing: ["customer_rank"] });
+    await runOdooTool(s, "search_customers", { query: "x" });
+    expect(calls[0].kwargs?.order).toBe("name");
   });
 
   it("errors when no search field exists", async () => {

@@ -170,12 +170,14 @@ match case-insensitively (`ilike`). Only the listed fields are read.
 
 | Tool | Input | Odoo model / domain | Returns |
 |---|---|---|---|
-| `search_customers` | `query` (name, email or phone), `limit` | `res.partner`, `customer_rank > 0`, name/email/phone/mobile `ilike` | id, name, email, phone, mobile, city, country |
+| `search_customers` | `query` (name, email or phone), `limit` | `res.partner`, name/email/phone/mobile `ilike`, customers (`customer_rank`) first | id, name, email, phone, mobile, city, country |
 | `get_customer` | `id` | `res.partner` | the above + street, company name, total number of sale orders |
 | `search_products` | `query` (name or internal reference), `limit` | `product.product`, `sale_ok = true`, name/default_code `ilike` | id, name, internal reference, sales price, currency, category, available quantity (if the product is stockable and the Inventory app is installed; omitted otherwise) |
 | `get_product` | `id` | `product.product` | the above + description for sales |
 | `search_orders` | `customer_id` and/or `query` (order reference), optional `state`, `limit` | `sale.order` | id, reference, customer id and name, date, state, total, currency |
 | `get_order` | `id` | `sale.order` + `sale.order.line` | the above + lines (product name, quantity, unit price, subtotal), delivery status if available |
+
+`customer_rank` is not used as a filter: Odoo leaves it at 0 for many real customers (it rises only with invoicing and some flows).
 
 Tool names are plain (`search_customers`, …); `l` already prefixes each
 server's tools with the server name, so they don't collide. Each tool has a

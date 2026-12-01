@@ -105,16 +105,18 @@ function textDomain(fixed: unknown[] | null, fields: string[], q: string): unkno
   return fixed ? ["&", fixed, ...ors] : ors;
 }
 
-async function searchText(s: OdooSession, model: string, fixedField: [string, string, unknown], textFields: string[], wanted: string[], args: Record<string, unknown>): Promise<OdooToolResult> {
+async function searchText(s: OdooSession, model: string, fixedField: [string, string, unknown] | null, textFields: string[], wanted: string[], args: Record<string, unknown>, orderOf?: (have: Set<string>) => string): Promise<OdooToolResult> {
   const q = queryOf(args.query);
   if (typeof q !== "string") return fail(q.error);
   const have = await s.fieldsOf(model);
   const search = keep(textFields, have);
   if (!search.length) return fail("search is not available on this Odoo");
-  const fixed = have.has(fixedField[0]) ? fixedField : null;
+  const fixed = fixedField && have.has(fixedField[0]) ? fixedField : null;
   const fields = keep(wanted, have);
   if (!fields.length) return fail(noFields(model));
-  const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], { fields, limit: limitOf(args.limit) });
+  const kwargs: Record<string, unknown> = { fields, limit: limitOf(args.limit) };
+  if (orderOf) kwargs.order = orderOf(have);
+  const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], kwargs);
   return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
 }
 
@@ -134,7 +136,7 @@ const isResult = (v: unknown): v is OdooToolResult => typeof v === "object" && v
 export async function runOdooTool(s: OdooSession, name: string, args: Record<string, unknown>): Promise<OdooToolResult> {
   switch (name) {
     case "search_customers":
-      return searchText(s, "res.partner", ["customer_rank", ">", 0], ["name", "email", "phone", "mobile"], CUSTOMER_FIELDS, args);
+      return searchText(s, "res.partner", null, ["name", "email", "phone", "mobile"], CUSTOMER_FIELDS, args, (have) => (have.has("customer_rank") ? "customer_rank desc, name" : "name"));
     case "search_products":
       return searchText(s, "product.product", ["sale_ok", "=", true], ["name", "default_code"], PRODUCT_FIELDS, args);
     case "get_customer":
