@@ -21,8 +21,18 @@ const toolNames = (w: ReturnType<typeof makeSkillsWorld>, enabled: Awaited<Retur
 const rowOf = (w: ReturnType<typeof makeSkillsWorld>, key: string) => w.db.skillInstall.find((r) => r.workspaceId === WS && r.skillKey === key);
 
 describe("SkillsService (SP-22)", () => {
-  it("install with missing connector stays disabled", async () => {
+  it("hides Calendly scheduling from new installs but keeps it for workspaces that have it", async () => {
     const w = makeSkillsWorld({ prompt: "Owner text." });
+    expect((await w.skills.list(WS)).skills.map((s) => s.key)).not.toContain("calendly_scheduling");
+    expect(await failure(w.skills.install(WS, "calendly_scheduling", {}, "u1"))).toMatchObject({ status: 404, body: { message: "skills.unknown" } });
+
+    w.db.skillInstall.push({ id: "c", workspaceId: WS, skillKey: "calendly_scheduling", status: "needs_connector", installedVersion: 1, config: {}, needsConfig: false, version: 0 });
+    expect((await w.skills.list(WS)).skills.map((s) => s.key)).toContain("calendly_scheduling");
+  });
+
+  it("install with missing connector stays disabled", async () => {
+    // Exercises connector gating on the Calendly skill as if it were still offered.
+    const w = makeSkillsWorld({ prompt: "Owner text.", catalog: withEntry("calendly_scheduling", (e) => ({ ...e, hiddenFromGallery: false })) });
     const dto = await w.skills.install(WS, "calendly_scheduling", {}, "u1");
     expect(dto).toMatchObject({ key: "calendly_scheduling", installed: true, status: "needs_connector", requiredConnector: { provider: "calendly", connected: false }, agents: [] });
 
@@ -215,7 +225,7 @@ describe("SkillsService (SP-22)", () => {
     expect(photos.agents).toEqual([{ slug: "agent-1", name: { en: "Salma", ar: "سلمى" } }]);
     expect(photos.tools).toEqual([{ name: "list_photos", kind: "read" }]);
     expect(res.skills.find((s) => s.key === "support_tickets")).toMatchObject({ installed: false, status: "not_installed", agents: [] });
-    expect(res.skills.map((s) => s.key)).toEqual(SKILL_CATALOG.map((e) => e.key));
+    expect(res.skills.map((s) => s.key)).toEqual(SKILL_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.key));
   });
 });
 

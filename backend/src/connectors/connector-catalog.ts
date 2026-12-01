@@ -10,7 +10,7 @@ export const OAUTH_STATE_TTL_MS = 10 * 60_000;
 export const CUSTOM_CONNECTORS_MAX = 10;
 export const PATCH_TOOLS_MAX = 200;
 
-export type GalleryProvider = "calendly" | "hubspot" | "pipedrive" | "salla" | "foodics" | "custom";
+export type GalleryProvider = "calendly" | "hubspot" | "custom";
 export type AuthKind = "oauth" | "headers" | "none";
 export type ToolKind = "read" | "write";
 
@@ -28,11 +28,16 @@ export interface CatalogEntry {
   kindOverrides?: Readonly<Record<string, ToolKind>>;
   /** Shown as "Coming soon" (ruling 1). */
   comingSoon?: boolean;
+  /**
+   * Kept for workspaces that already connected it (and the skills that use
+   * it), but not offered in the gallery for new connections.
+   */
+  hiddenFromGallery?: boolean;
   /** Env vars the provider needs; missing → "not_configured" (ruling 12). */
   requiresEnv?: readonly string[];
 }
 
-/** Ruling 1: Calendly, HubSpot and custom now; Pipedrive, Salla, Foodics later. */
+/** Only the custom connector is offered; Calendly and HubSpot stay for existing connections. */
 export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
   {
     provider: "calendly",
@@ -42,6 +47,7 @@ export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
       ar: "يتيح للوكيل معرفة الأوقات المتاحة والاطلاع على المواعيد والحجز عبر Calendly.",
     },
     authKind: "oauth",
+    hiddenFromGallery: true,
     urlEnv: "CONNECTOR_CALENDLY_MCP_URL",
     defaultUrl: "https://mcp.calendly.com",
     defaultOn: [
@@ -73,30 +79,10 @@ export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
       ar: "يتيح للوكيل البحث عن جهات الاتصال والشركات والصفقات في HubSpot.",
     },
     authKind: "oauth",
+    hiddenFromGallery: true,
     urlEnv: "CONNECTOR_HUBSPOT_MCP_URL",
     defaultUrl: "https://mcp.hubspot.com",
     requiresEnv: ["HUBSPOT_MCP_CLIENT_ID", "HUBSPOT_MCP_CLIENT_SECRET"],
-  },
-  {
-    provider: "pipedrive",
-    name: { en: "Pipedrive", ar: "Pipedrive" },
-    description: { en: "Deals and contacts from Pipedrive.", ar: "الصفقات وجهات الاتصال من Pipedrive." },
-    authKind: null,
-    comingSoon: true,
-  },
-  {
-    provider: "salla",
-    name: { en: "Salla", ar: "سلة" },
-    description: { en: "Orders and products from your Salla store.", ar: "الطلبات والمنتجات من متجرك على سلة." },
-    authKind: null,
-    comingSoon: true,
-  },
-  {
-    provider: "foodics",
-    name: { en: "Foodics", ar: "فودكس" },
-    description: { en: "Menu and orders from Foodics.", ar: "القائمة والطلبات من فودكس." },
-    authKind: null,
-    comingSoon: true,
   },
   {
     provider: "custom",

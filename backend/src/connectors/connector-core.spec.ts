@@ -12,10 +12,10 @@ import { makeFakePrisma } from "../channels/test-prisma";
 import type { SafeFetchDeps, SafeRequest } from "./safe-fetch";
 
 describe("connector catalog", () => {
-  it("lists Calendly, HubSpot and custom; Pipedrive, Salla and Foodics are coming soon", () => {
-    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "pipedrive", "salla", "foodics", "custom"]);
+  it("keeps Calendly and HubSpot (hidden from the gallery) and offers custom", () => {
+    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "custom"]);
+    expect(CONNECTOR_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.provider)).toEqual(["custom"]);
     for (const p of CONNECTOR_PROVIDERS) expect(catalogEntry(p)).not.toBeNull();
-    for (const p of ["pipedrive", "salla", "foodics"]) expect(availability(catalogEntry(p)!)).toEqual({ available: false, unavailableReason: "coming_soon" });
     expect(availability(catalogEntry("hubspot")!, {} as never)).toEqual({ available: false, unavailableReason: "not_configured" });
     expect(availability(catalogEntry("hubspot")!, { HUBSPOT_MCP_CLIENT_ID: "a", HUBSPOT_MCP_CLIENT_SECRET: "b" } as never)).toEqual({ available: true, unavailableReason: null });
     expect(curatedUrl(catalogEntry("calendly")!, {} as never)).toBe("https://mcp.calendly.com");

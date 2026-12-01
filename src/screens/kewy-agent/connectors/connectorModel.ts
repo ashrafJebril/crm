@@ -4,15 +4,12 @@ import type { Tx } from "@/lib/tx";
 // ── catalog ────────────────────────────────────────────────────────────
 
 /** Mirrors backend/src/connectors/connector-catalog.ts (a test pins equality). */
-export const CONNECTOR_PROVIDER_KEYS = ["calendly", "hubspot", "pipedrive", "salla", "foodics", "custom"] as const;
+export const CONNECTOR_PROVIDER_KEYS = ["calendly", "hubspot", "custom"] as const;
 
 /** A two-letter mark and a hue per provider (no third-party logos bundled). */
 export const PROVIDER_MARK: Record<string, { mark: string; hue: number }> = {
   calendly: { mark: "Ca", hue: 220 },
   hubspot: { mark: "Hs", hue: 25 },
-  pipedrive: { mark: "Pd", hue: 140 },
-  salla: { mark: "Sa", hue: 170 },
-  foodics: { mark: "Fo", hue: 280 },
   custom: { mark: "{}", hue: 260 },
 };
 

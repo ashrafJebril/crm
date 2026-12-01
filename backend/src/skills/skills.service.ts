@@ -101,7 +101,7 @@ export class SkillsService {
       this.usage(workspaceId),
     ]);
     const agent = await this.agentName(workspaceId);
-    const states = resolveSkillStates(rows, this.catalog);
+    const states = resolveSkillStates(rows, this.catalog).filter((s) => s.installed || !this.entry(s.key).hiddenFromGallery);
     const skills = await Promise.all(states.map((s) => this.dto(workspaceId, s, usage, ws?.lAgentSlug ?? null, agent)));
     return { skills, agentConnected: !!ws?.lWorkspaceId };
   }
@@ -197,6 +197,7 @@ export class SkillsService {
     const s = await this.state(workspaceId, e.key);
     const reinstallDefault = e.defaultInstalled && s.row?.status === "disabled";
     if (s.installed && !reinstallDefault) throw skillError("skills.already_installed");
+    if (e.hiddenFromGallery && !s.installed) throw skillError("skills.unknown");
     const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { lWorkspaceId: true } });
     if (!ws?.lWorkspaceId) throw skillError("skills.agent_not_connected");
     const config = this.validate(e, input.config ?? {});

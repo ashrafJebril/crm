@@ -12,7 +12,7 @@ export const SKILL_TEXT_MAX = 1000;
 export const SKILL_TAGS_MAX = 20;
 export const AGENT_TOOL_CALL_RETENTION_DAYS = 90;
 /** The SP-23 connector providers (type only here; SP-23 owns the Connector model). */
-export const CONNECTOR_PROVIDERS = ["calendly", "hubspot", "pipedrive", "custom"] as const;
+export const CONNECTOR_PROVIDERS = ["calendly", "hubspot", "custom"] as const;
 export type ConnectorProvider = (typeof CONNECTOR_PROVIDERS)[number];
 
 export const SKILL_KEYS = ["booking", "customer_records", "photos", "support_tickets", "lead_capture", "calendly_scheduling"] as const;
@@ -52,6 +52,8 @@ export interface SkillEntry {
   /** Tools that change data (shown as "write" in the gallery). */
   writeTools: readonly string[];
   requiredConnector: ConnectorProvider | null;
+  /** Not offered for new installs; still listed for workspaces that already installed it. */
+  hiddenFromGallery?: boolean;
   configFields: readonly ConfigField[];
   /** The block text; "" means no block. Config values must go through skill-config's sanitizers. */
   prompt(config: SkillConfig): string;
@@ -267,6 +269,8 @@ export const SKILL_CATALOG: SkillCatalog = [
     tools: [],
     writeTools: [],
     requiredConnector: "calendly",
+    // The Calendly connector is no longer offered, so neither is this skill.
+    hiddenFromGallery: true,
     configFields: [],
     prompt: () =>
       [

@@ -212,7 +212,7 @@ export class ConnectorsService {
       authKind: e.authKind,
       ...availability(e),
       connectors: summaries.filter((s) => s.provider === e.provider),
-    }));
+    })).filter((c, i) => !CONNECTOR_CATALOG[i].hiddenFromGallery || c.connectors.length > 0);
     return { cards, attention: summaries.filter((s) => s.status === "needs_reconnect") };
   }
 

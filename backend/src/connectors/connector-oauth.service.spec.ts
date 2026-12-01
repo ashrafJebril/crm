@@ -122,7 +122,7 @@ describe("connector oauth", () => {
       if (env.secret === undefined) delete process.env.HUBSPOT_MCP_CLIENT_SECRET;
     }
     // Coming-soon and custom providers are not OAuth.
-    for (const p of ["pipedrive", "custom", "nope"]) expect(await fail(w.oauth.start("ws1", "u_owner", p))).toMatchObject({ message: "connectors.provider_unavailable" });
+    for (const p of ["custom", "nope"]) expect(await fail(w.oauth.start("ws1", "u_owner", p))).toMatchObject({ message: "connectors.provider_unavailable" });
   });
 
   it("encryption is required in production", async () => {
