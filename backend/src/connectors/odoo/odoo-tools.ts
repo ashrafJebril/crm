@@ -79,6 +79,8 @@ function normalizeRecord(rec: unknown): Record<string, unknown> {
   return out;
 }
 
+const noFields = (model: string) => (model === "sale.order" ? "Odoo Sales is not installed" : "this Odoo does not expose the needed fields");
+
 const keep = (wanted: string[], have: Set<string>) => wanted.filter((f) => have.has(f));
 
 function posInt(v: unknown): number | null {
@@ -110,7 +112,9 @@ async function searchText(s: OdooSession, model: string, fixedField: [string, st
   const search = keep(textFields, have);
   if (!search.length) return fail("search is not available on this Odoo");
   const fixed = have.has(fixedField[0]) ? fixedField : null;
-  const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], { fields: keep(wanted, have), limit: limitOf(args.limit) });
+  const fields = keep(wanted, have);
+  if (!fields.length) return fail(noFields(model));
+  const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], { fields, limit: limitOf(args.limit) });
   return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
 }
 
@@ -118,7 +122,9 @@ async function getOne(s: OdooSession, model: string, wanted: string[], args: Rec
   const id = posInt(args.id);
   if (id === null) return fail("id must be a positive integer");
   const have = await s.fieldsOf(model);
-  const rows = await s.kw(model, "read", [[id]], { fields: keep(wanted, have) });
+  const fields = keep(wanted, have);
+  if (!fields.length) return fail(noFields(model));
+  const rows = await s.kw(model, "read", [[id]], { fields });
   if (!Array.isArray(rows) || !rows.length) return fail("not_found");
   return { id, rec: normalizeRecord(rows[0]), have };
 }
@@ -161,7 +167,9 @@ export async function runOdooTool(s: OdooSession, name: string, args: Record<str
         if (typeof args.state !== "string" || !STATES.includes(args.state)) return fail(`state must be one of ${STATES.join(", ")}`);
         if (have.has("state")) domain.push(["state", "=", args.state]);
       }
-      const kwargs: Record<string, unknown> = { fields: keep(ORDER_FIELDS, have), limit: limitOf(args.limit) };
+      const orderFields = keep(ORDER_FIELDS, have);
+      if (!orderFields.length) return fail(noFields("sale.order"));
+      const kwargs: Record<string, unknown> = { fields: orderFields, limit: limitOf(args.limit) };
       if (have.has("date_order")) kwargs.order = "date_order desc";
       const rows = await s.kw("sale.order", "search_read", [domain], kwargs);
       return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
@@ -170,6 +178,7 @@ export async function runOdooTool(s: OdooSession, name: string, args: Record<str
       const r = await getOne(s, "sale.order", ORDER_DETAIL, args);
       if (isResult(r)) return r;
       const lineFields = keep(LINE_FIELDS, await s.fieldsOf("sale.order.line"));
+      if (!lineFields.length || !r.have.size) return { ok: true, data: { ...r.rec, lines: [] } };
       const lines = await s.kw("sale.order.line", "search_read", [[["order_id", "=", r.id]]], { fields: lineFields });
       return { ok: true, data: { ...r.rec, lines: (Array.isArray(lines) ? lines : []).map(normalizeRecord) } };
     }

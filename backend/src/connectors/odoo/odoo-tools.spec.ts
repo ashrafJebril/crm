@@ -8,6 +8,8 @@ const ALL = [
   "delivery_status", "product_id", "product_uom_qty", "price_unit", "price_subtotal", "order_id",
 ];
 
+const LINE_ALL = ["product_id", "product_uom_qty", "price_unit", "price_subtotal"];
+
 type Call = { model: string; method: string; args: unknown[]; kwargs?: Record<string, unknown> };
 
 function fake(opts: { missing?: string[]; results?: Record<string, unknown> } = {}) {
@@ -126,10 +128,35 @@ describe("odoo tools", () => {
     expect(await runOdooTool(s, "get_order", { id: 3 })).toEqual({ ok: false, error: "not_found" });
   });
 
+  it("reports Sales not installed for both order tools", async () => {
+    const { s, calls } = fake({ missing: ALL });
+    expect(await runOdooTool(s, "search_orders", { query: "S1" })).toEqual({ ok: false, error: "Odoo Sales is not installed" });
+    expect(await runOdooTool(s, "get_order", { id: 1 })).toEqual({ ok: false, error: "Odoo Sales is not installed" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("never sends an empty fields list", async () => {
+    const noOrderFields = ALL.filter((f) => ["partner_id", "date_order", "state", "amount_total", "currency_id"].includes(f));
+    const { s, calls } = fake({ missing: ["name", ...noOrderFields], results: {} });
+    await runOdooTool(s, "search_orders", { customer_id: 1 });
+    await runOdooTool(s, "get_order", { id: 1 });
+    const none = fake({ missing: ["name", "email", "phone", "mobile", "city", "country_id", "street", "commercial_company_name", "sale_order_count", "list_price", "default_code", "currency_id", "categ_id", "qty_available", "description_sale"] });
+    expect(await runOdooTool(none.s, "get_customer", { id: 1 })).toEqual({ ok: false, error: "this Odoo does not expose the needed fields" });
+    expect(await runOdooTool(none.s, "get_product", { id: 1 })).toEqual({ ok: false, error: "this Odoo does not expose the needed fields" });
+    for (const c of [...calls, ...none.calls]) expect(c.kwargs?.fields).not.toEqual([]);
+  });
+
+  it("skips the lines call when no line fields exist", async () => {
+    const { s, calls } = fake({ missing: LINE_ALL, results: { "sale.order.read": [{ id: 3, name: "S3" }] } });
+    expect(await runOdooTool(s, "get_order", { id: 3 })).toEqual({ ok: true, data: { id: 3, name: "S3", lines: [] } });
+    expect(calls.map((c) => c.model)).toEqual(["sale.order"]);
+  });
+
   it("uses read-only methods only", async () => {
-    const { s, calls } = fake();
+    const { s, calls } = fake({ results: { "sale.order.read": [{ id: 1 }] } });
     for (const n of ODOO_TOOL_NAMES) await runOdooTool(s, n, { id: 1, query: "q", customer_id: 1 });
     for (const c of calls) expect(["search_read", "read", "search_count"]).toContain(c.method);
+    expect(calls.some((c) => c.model === "sale.order.line")).toBe(true);
   });
 
   it("rejects invalid args", async () => {
