@@ -25,6 +25,7 @@ import {
   isExposed,
   oauthReasonText,
   oauthResultFromHash,
+  odooFormErrors,
   rescanNotice,
   switchReasonText,
   switchState,
@@ -205,5 +206,34 @@ describe("errors and catalog", () => {
   it("catalog keys equal the backend keys", () => {
     const providers = [...read("connector-catalog.ts").matchAll(/^\s+provider: "([a-z]+)",$/gm)].map((m) => m[1]);
     expect([...CONNECTOR_PROVIDER_KEYS]).toEqual(providers);
+  });
+});
+
+describe("odooFormErrors", () => {
+  const ok = { url: "https://acme.odoo.com", db: "acme", login: "a@b.co", apiKey: "k" };
+  it("flags every empty field", () => {
+    const e = odooFormErrors({ url: "", db: " ", login: "", apiKey: "" }, en, { dev: false });
+    expect(Object.keys(e).sort()).toEqual(["apiKey", "db", "login", "url"]);
+  });
+  it("rejects non-https urls in production", () => {
+    expect(odooFormErrors({ ...ok, url: "http://x.com" }, en, { dev: false }).url).toBeTruthy();
+    expect(odooFormErrors({ ...ok, url: "http://localhost:8069" }, en, { dev: false }).url).toBeTruthy();
+    expect(odooFormErrors({ ...ok, url: "not a url" }, en, { dev: false }).url).toBeTruthy();
+  });
+  it("accepts loopback http only in dev", () => {
+    expect(odooFormErrors({ ...ok, url: "http://localhost:8069" }, en, { dev: true })).toEqual({});
+    expect(odooFormErrors({ ...ok, url: "http://127.0.0.1" }, en, { dev: true })).toEqual({});
+    expect(odooFormErrors({ ...ok, url: "http://x.com" }, en, { dev: true }).url).toBeTruthy();
+  });
+  it("accepts a valid set and enforces length limits", () => {
+    expect(odooFormErrors(ok, en, { dev: false })).toEqual({});
+    expect(odooFormErrors({ ...ok, db: "d".repeat(201) }, en, { dev: false }).db).toBeTruthy();
+    expect(odooFormErrors({ ...ok, login: "l".repeat(201) }, en, { dev: false }).login).toBeTruthy();
+    expect(odooFormErrors({ ...ok, apiKey: "k".repeat(4097) }, en, { dev: false }).apiKey).toBeTruthy();
+    expect(odooFormErrors({ ...ok, apiKey: "k".repeat(4096) }, en, { dev: false })).toEqual({});
+  });
+  it("has Arabic copy", () => {
+    const e = odooFormErrors({ url: "", db: "", login: "", apiKey: "" }, ar, { dev: false });
+    for (const v of Object.values(e)) expect(v).toMatch(ARABIC);
   });
 });

@@ -21,6 +21,7 @@ import {
   newOAuthNonce,
   num,
   oauthBroadcast,
+  odooFormErrors,
   oauthReasonText,
   oauthResultFromHash,
   readPending,
@@ -62,6 +63,7 @@ export function ConnectorsTab({ tx, lang, advanced }: { tx: Tx; lang: "en" | "ar
   const [open, setOpen] = useState<string | null>(() => hashParam("connector"));
   const [waiting, setWaiting] = useState<{ url: string; nonce: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [addingOdoo, setAddingOdoo] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   /** This tab's own nonce (the popup's relay page shares localStorage and may clear it). */
   const pendingNonce = useRef<string | null>(readPending()?.nonce ?? null);
@@ -127,6 +129,10 @@ export function ConnectorsTab({ tx, lang, advanced }: { tx: Tx; lang: "en" | "ar
 
   const connect = async (provider: string) => {
     setWaiting(null);
+    if (provider === "odoo") {
+      setAddingOdoo(true);
+      return;
+    }
     try {
       const { authorizeUrl } = await api.get<{ authorizeUrl: string }>(`/connectors/oauth/start?provider=${encodeURIComponent(provider)}`);
       if (!allowAuthorizeUrl(authorizeUrl, import.meta.env.DEV)) throw new Error("bad authorize url");
@@ -294,6 +300,18 @@ export function ConnectorsTab({ tx, lang, advanced }: { tx: Tx; lang: "en" | "ar
           onReconnect={(p) => void connect(p)}
         />
       )}
+      {addingOdoo && (
+        <OdooConnectorDialog
+          tx={tx}
+          lang={lang}
+          onClose={() => setAddingOdoo(false)}
+          onCreated={(d) => {
+            setAddingOdoo(false);
+            void q.refetch();
+            setOpen(d.id);
+          }}
+        />
+      )}
       {adding && (
         <CustomConnectorDialog
           tx={tx}
@@ -411,6 +429,91 @@ function CustomConnectorDialog({
           </button>
           <button type="button" className="btn primary" disabled={!valid || busy} onClick={() => void submit()}>
             {busy ? tx("Checking…", "جارٍ الفحص…") : tx("Check and add", "فحص وإضافة")}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function OdooConnectorDialog({
+  tx,
+  lang,
+  onClose,
+  onCreated,
+}: {
+  tx: Tx;
+  lang: "en" | "ar";
+  onClose: () => void;
+  onCreated: (d: Detail) => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [db, setDb] = useState("");
+  const [login, setLogin] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const errs = odooFormErrors({ url, db, login, apiKey }, tx, { dev: import.meta.env.DEV });
+  const valid = Object.keys(errs).length === 0;
+
+  // The key never outlives the dialog's use.
+  const close = () => {
+    setApiKey("");
+    onClose();
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const d = await api.post<Detail>("/connectors/odoo", { url: url.trim(), db: db.trim(), login: login.trim(), apiKey });
+      setApiKey("");
+      onCreated(d);
+    } catch (e) {
+      setError(connectorErrorText(e, tx));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const input = { width: "100%", height: 36, padding: "0 10px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--bg-2)", color: "var(--ink)" } as const;
+
+  return (
+    <Modal onClose={close} width={560} label={tx("Connect Odoo", "ربط أودو")}>
+      <div dir={lang === "ar" ? "rtl" : "ltr"} style={{ display: "grid", gap: 12 }}>
+        <div style={{ fontSize: 15, fontWeight: 600 }}>{tx("Connect Odoo", "ربط أودو")}</div>
+        <div className="muted" style={{ fontSize: 12 }}>
+          {tx(
+            "Use your Odoo's https address. Create an API key in Odoo under Settings → Users → your user → Account Security. Odoo Online needs a plan that includes the external API.",
+            "استخدم عنوان Odoo الخاص بك الذي يبدأ بـ https. أنشئ مفتاح API في Odoo من الإعدادات ← المستخدمون ← مستخدمك ← أمان الحساب. يتطلب Odoo Online خطة تتضمن الواجهة البرمجية الخارجية.",
+          )}
+        </div>
+        <label style={{ display: "grid", gap: 4, fontSize: 12.5 }}>
+          {tx("Odoo address", "عنوان Odoo")}
+          <input dir="ltr" style={{ ...input, ...MONO }} placeholder="https://yourcompany.odoo.com" maxLength={2048} value={url} onChange={(e) => setUrl(e.target.value)} />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12.5 }}>
+          {tx("Database", "قاعدة البيانات")}
+          <input dir="ltr" style={{ ...input, ...MONO }} maxLength={200} value={db} onChange={(e) => setDb(e.target.value)} />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12.5 }}>
+          {tx("Login (email)", "اسم الدخول (البريد الإلكتروني)")}
+          <input dir="ltr" style={{ ...input, ...MONO }} autoComplete="off" maxLength={200} value={login} onChange={(e) => setLogin(e.target.value)} />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12.5 }}>
+          {tx("API key", "مفتاح API")}
+          <input dir="ltr" type="password" autoComplete="off" style={{ ...input, ...MONO }} maxLength={4096} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+        </label>
+        <div className="muted" style={{ fontSize: 11.5 }}>
+          {tx("The API key is stored encrypted and never shown again.", "يُخزّن مفتاح API مشفرًا ولا يُعرض مرة أخرى.")}
+        </div>
+        {error && <div role="alert" style={{ fontSize: 12, color: "var(--bad)" }}>{error}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button type="button" className="btn ghost" onClick={close}>
+            {tx("Cancel", "إلغاء")}
+          </button>
+          <button type="button" className="btn primary" disabled={!valid || busy} onClick={() => void submit()}>
+            {busy ? tx("Checking…", "جارٍ الفحص…") : tx("Check and connect", "فحص وربط")}
           </button>
         </div>
       </div>
