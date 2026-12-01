@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Logger } from "@nestjs/common";
-import { connectorsWorld, seedConnector, tool, WS } from "./__fixtures__/connectors-world";
+import { connectorsWorld, WS } from "./__fixtures__/connectors-world";
 import { openJson } from "./connector-credentials";
 import { storedTools } from "./connector-tools";
 import { UpstreamAuthError } from "./connector-upstream";
@@ -29,14 +29,52 @@ describe("connectOdoo", () => {
     expect(w.upstream.lists[0]).toMatchObject({ url: "https://acme.odoo.com", headers: {}, trusted: true, provider: "odoo", odoo: { db: "acme", login: INPUT.login, apiKey: INPUT.apiKey, uid: null } });
   });
 
-  it("secrets never leak", async () => {
-    const w = world();
-    const spies = (["log", "warn", "error", "debug", "verbose"] as const).map((m) => jest.spyOn(Logger.prototype, m).mockImplementation(() => undefined));
-    const d = await w.service.connectOdoo(WS, "u1", INPUT);
-    const blob = JSON.stringify([d, await w.service.list(WS), spies.map((s) => s.mock.calls)]);
-    expect(blob).not.toContain(INPUT.apiKey);
-    expect(blob).not.toContain(INPUT.login);
-    spies.forEach((s) => s.mockRestore());
+  // The API key never appears in API output or logs; the login never appears in
+  // logs and may appear in API output only as accountLabel.
+  describe("secrets never leak", () => {
+    let spies: jest.SpyInstance[] = [];
+    const spyLogger = () => {
+      spies = (["log", "warn", "error", "debug", "verbose"] as const).map((m) => jest.spyOn(Logger.prototype, m).mockImplementation(() => undefined));
+    };
+    afterEach(() => spies.forEach((s) => s.mockRestore()));
+    const logged = () => JSON.stringify(spies.map((s) => s.mock.calls));
+
+    it("success path", async () => {
+      const w = world();
+      spyLogger();
+      const d = await w.service.connectOdoo(WS, "u1", INPUT);
+      const api = JSON.stringify([d, await w.service.list(WS)]);
+      expect(api).not.toContain(INPUT.apiKey);
+      expect(api).not.toContain(INPUT.login);
+      expect(logged()).not.toContain(INPUT.apiKey);
+      expect(logged()).not.toContain(INPUT.login);
+    });
+
+    it("login fallback label: only accountLabel carries the login", async () => {
+      const w = world();
+      w.upstream.initResult = { serverName: "Odoo", uid: 7, accountLabel: INPUT.login };
+      spyLogger();
+      const d = await w.service.connectOdoo(WS, "u1", INPUT);
+      expect(d.accountLabel).toBe(INPUT.login);
+      const list = await w.service.list(WS);
+      const strip = (o: unknown) => JSON.stringify(o, (k, v) => (k === "accountLabel" ? undefined : v));
+      expect(JSON.stringify([d, list])).not.toContain(INPUT.apiKey);
+      expect(strip([d, list])).not.toContain(INPUT.login);
+      expect(logged()).not.toContain(INPUT.apiKey);
+      expect(logged()).not.toContain(INPUT.login);
+    });
+
+    it("failure path that logs", async () => {
+      const w = world();
+      w.upstream.fail = new Error(`boom ${INPUT.apiKey} ${INPUT.login}`);
+      spyLogger();
+      const e = await fail(w.service.connectOdoo(WS, "u1", INPUT));
+      expect(e).toMatchObject({ status: 400, body: { message: "connectors.check_failed" } });
+      expect(spies.some((s) => s.mock.calls.length > 0)).toBe(true);
+      expect(JSON.stringify(e)).not.toContain(INPUT.apiKey);
+      expect(logged()).not.toContain(INPUT.apiKey);
+      expect(logged()).not.toContain(INPUT.login);
+    });
   });
 
   it("refuses unsafe URLs", async () => {
@@ -104,4 +142,3 @@ describe("connectOdoo", () => {
     expect(w.lRequests.slice(before).some((r) => r.method === "POST" && /mcp-servers$/.test(r.path))).toBe(true);
   });
 });
-void seedConnector; void tool;
