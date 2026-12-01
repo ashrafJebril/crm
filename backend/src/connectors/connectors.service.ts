@@ -510,7 +510,10 @@ export class ConnectorsService {
     try {
       upstreamTools = await this.upstream.listTools(target);
     } catch (e) {
-      if (e instanceof UpstreamAuthError) throw connectorError("connectors.needs_reconnect");
+      if (e instanceof UpstreamAuthError) {
+        if (row.authKind === "apikey") await this.setStatus(row, "needs_reconnect", "upstream_unauthorized", ["active"]);
+        throw connectorError("connectors.needs_reconnect");
+      }
       const reason = e instanceof SafeFetchError ? e.reason : "check_failed";
       throw connectorError("connectors.check_failed", { reason });
     }
