@@ -27,10 +27,11 @@ export class FakeUpstream implements ConnectorUpstream {
   lists: UpstreamTarget[] = [];
   result: { content: unknown[]; isError: boolean; truncated: boolean } = { content: [{ type: "text", text: "ok" }], isError: false, truncated: false };
   fail: Error | null = null;
+  initResult: { serverName: string | null; accountLabel?: string | null; uid?: number } = { serverName: "fake" };
   async initialize(target: UpstreamTarget) {
     if (this.fail) throw this.fail;
     this.lists.push(target);
-    return { serverName: "fake" };
+    return this.initResult;
   }
   async listTools(target: UpstreamTarget) {
     if (this.fail) throw this.fail;

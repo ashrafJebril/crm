@@ -394,6 +394,7 @@ describe("permission map", () => {
       "GET /connectors/oauth/start": "connectors.create",
       "GET /connectors/oauth/callback": "public",
       "POST /connectors/custom": "connectors.manage",
+      "POST /connectors/odoo": "connectors.manage",
       "PATCH /connectors/:id/tools": "connectors.update",
       "POST /connectors/:id/rescan": "connectors.update",
       "PUT /connectors/:id/agent": "connectors.update",
