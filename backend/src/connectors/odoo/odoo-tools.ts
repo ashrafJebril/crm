@@ -1,0 +1,179 @@
+import type { UpstreamTool } from "../connector-tools";
+
+/** What the tools need from an Odoo connection. Task 4 supplies it. */
+export interface OdooSession {
+  kw(model: string, method: string, args: unknown[], kwargs?: Record<string, unknown>): Promise<unknown>;
+  fieldsOf(model: string): Promise<Set<string>>;
+}
+
+export type OdooToolResult = { ok: true; data: unknown } | { ok: false; error: string };
+
+const MAX_LIMIT = 50;
+const DEFAULT_LIMIT = 10;
+const MAX_QUERY = 200;
+const STATES = ["draft", "sent", "sale", "done", "cancel"];
+
+const CUSTOMER_FIELDS = ["name", "email", "phone", "mobile", "city", "country_id"];
+const CUSTOMER_DETAIL = [...CUSTOMER_FIELDS, "street", "commercial_company_name", "sale_order_count"];
+const PRODUCT_FIELDS = ["name", "default_code", "list_price", "currency_id", "categ_id", "qty_available"];
+const PRODUCT_DETAIL = [...PRODUCT_FIELDS, "description_sale"];
+const ORDER_FIELDS = ["name", "partner_id", "date_order", "state", "amount_total", "currency_id"];
+const ORDER_DETAIL = [...ORDER_FIELDS, "delivery_status"];
+const LINE_FIELDS = ["product_id", "product_uom_qty", "price_unit", "price_subtotal"];
+
+const idSchema = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };
+const limitProp = { type: "integer", minimum: 1, maximum: MAX_LIMIT, description: "Max results (default 10, max 50)." };
+
+export const ODOO_TOOLS: readonly UpstreamTool[] = [
+  {
+    name: "search_customers",
+    description: "Find customers by name, email or phone; returns id, name, email, phone, mobile, city and country.",
+    inputSchema: { type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY }, limit: limitProp }, required: ["query"] },
+  },
+  {
+    name: "get_customer",
+    description: "Get one customer by id; returns the search fields plus street, company name and number of sale orders.",
+    inputSchema: idSchema,
+  },
+  {
+    name: "search_products",
+    description: "Find sellable products by name or internal reference; returns id, name, reference, price, currency, category and stock when available.",
+    inputSchema: { type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY }, limit: limitProp }, required: ["query"] },
+  },
+  {
+    name: "get_product",
+    description: "Get one product by id; returns the search fields plus the sales description.",
+    inputSchema: idSchema,
+  },
+  {
+    name: "search_orders",
+    description: "Find sales orders by customer id and/or order reference, optionally by state; returns id, reference, customer, date, state, total and currency, newest first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        customer_id: { type: "integer", minimum: 1 },
+        query: { type: "string", maxLength: MAX_QUERY, description: "Order reference." },
+        state: { type: "string", enum: STATES },
+        limit: limitProp,
+      },
+    },
+  },
+  {
+    name: "get_order",
+    description: "Get one sales order by id with its lines (product, quantity, unit price, subtotal) and delivery status when available.",
+    inputSchema: idSchema,
+  },
+].map((t) => ({ ...t, annotations: { readOnlyHint: true } }));
+
+const fail = (error: string): OdooToolResult => ({ ok: false, error });
+
+function normalize(v: unknown): unknown {
+  if (v === false) return null;
+  if (Array.isArray(v) && v.length === 2 && typeof v[0] === "number" && typeof v[1] === "string") return { id: v[0], name: v[1] };
+  return v;
+}
+
+function normalizeRecord(rec: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (rec && typeof rec === "object") for (const [k, v] of Object.entries(rec)) out[k] = normalize(v);
+  return out;
+}
+
+const keep = (wanted: string[], have: Set<string>) => wanted.filter((f) => have.has(f));
+
+function posInt(v: unknown): number | null {
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null;
+}
+
+function limitOf(v: unknown): number {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1) return DEFAULT_LIMIT;
+  return Math.min(v, MAX_LIMIT);
+}
+
+function queryOf(v: unknown): string | { error: string } {
+  if (typeof v !== "string" || !v.trim()) return { error: "query is required" };
+  if (v.length > MAX_QUERY) return { error: `query must be at most ${MAX_QUERY} characters` };
+  return v.trim();
+}
+
+/** `[fixed AND (a OR b OR ...)]` in Odoo prefix notation. */
+function textDomain(fixed: unknown[] | null, fields: string[], q: string): unknown[] {
+  const terms = fields.map((f) => [f, "ilike", q]);
+  const ors = [...Array(terms.length - 1).fill("|"), ...terms];
+  return fixed ? ["&", fixed, ...ors] : ors;
+}
+
+async function searchText(s: OdooSession, model: string, fixedField: [string, string, unknown], textFields: string[], wanted: string[], args: Record<string, unknown>): Promise<OdooToolResult> {
+  const q = queryOf(args.query);
+  if (typeof q !== "string") return fail(q.error);
+  const have = await s.fieldsOf(model);
+  const search = keep(textFields, have);
+  if (!search.length) return fail("search is not available on this Odoo");
+  const fixed = have.has(fixedField[0]) ? fixedField : null;
+  const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], { fields: keep(wanted, have), limit: limitOf(args.limit) });
+  return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
+}
+
+async function getOne(s: OdooSession, model: string, wanted: string[], args: Record<string, unknown>): Promise<{ id: number; rec: Record<string, unknown>; have: Set<string> } | OdooToolResult> {
+  const id = posInt(args.id);
+  if (id === null) return fail("id must be a positive integer");
+  const have = await s.fieldsOf(model);
+  const rows = await s.kw(model, "read", [[id]], { fields: keep(wanted, have) });
+  if (!Array.isArray(rows) || !rows.length) return fail("not_found");
+  return { id, rec: normalizeRecord(rows[0]), have };
+}
+
+const isResult = (v: unknown): v is OdooToolResult => typeof v === "object" && v !== null && "ok" in v;
+
+export async function runOdooTool(s: OdooSession, name: string, args: Record<string, unknown>): Promise<OdooToolResult> {
+  switch (name) {
+    case "search_customers":
+      return searchText(s, "res.partner", ["customer_rank", ">", 0], ["name", "email", "phone", "mobile"], CUSTOMER_FIELDS, args);
+    case "search_products":
+      return searchText(s, "product.product", ["sale_ok", "=", true], ["name", "default_code"], PRODUCT_FIELDS, args);
+    case "get_customer":
+    case "get_product": {
+      const customer = name === "get_customer";
+      const r = await getOne(s, customer ? "res.partner" : "product.product", customer ? CUSTOMER_DETAIL : PRODUCT_DETAIL, args);
+      return isResult(r) ? r : { ok: true, data: r.rec };
+    }
+    case "search_orders": {
+      const customerId = args.customer_id;
+      const hasCustomer = customerId !== undefined && customerId !== null;
+      const hasQuery = args.query !== undefined && args.query !== null && args.query !== "";
+      if (!hasCustomer && !hasQuery) return fail("customer_id or query is required");
+      const domain: unknown[] = [];
+      const have = await s.fieldsOf("sale.order");
+      if (!have.size) return fail("Odoo Sales is not installed");
+      if (hasCustomer) {
+        const id = posInt(customerId);
+        if (id === null) return fail("customer_id must be a positive integer");
+        if (!have.has("partner_id")) return fail("search is not available on this Odoo");
+        domain.push(["partner_id", "=", id]);
+      }
+      if (hasQuery) {
+        const q = queryOf(args.query);
+        if (typeof q !== "string") return fail(q.error);
+        if (!have.has("name")) return fail("search is not available on this Odoo");
+        domain.push(["name", "ilike", q]);
+      }
+      if (args.state !== undefined && args.state !== null) {
+        if (typeof args.state !== "string" || !STATES.includes(args.state)) return fail(`state must be one of ${STATES.join(", ")}`);
+        if (have.has("state")) domain.push(["state", "=", args.state]);
+      }
+      const kwargs: Record<string, unknown> = { fields: keep(ORDER_FIELDS, have), limit: limitOf(args.limit) };
+      if (have.has("date_order")) kwargs.order = "date_order desc";
+      const rows = await s.kw("sale.order", "search_read", [domain], kwargs);
+      return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
+    }
+    case "get_order": {
+      const r = await getOne(s, "sale.order", ORDER_DETAIL, args);
+      if (isResult(r)) return r;
+      const lineFields = keep(LINE_FIELDS, await s.fieldsOf("sale.order.line"));
+      const lines = await s.kw("sale.order.line", "search_read", [[["order_id", "=", r.id]]], { fields: lineFields });
+      return { ok: true, data: { ...r.rec, lines: (Array.isArray(lines) ? lines : []).map(normalizeRecord) } };
+    }
+    default:
+      return fail("unknown tool");
+  }
+}
