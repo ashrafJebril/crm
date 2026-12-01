@@ -12,10 +12,11 @@ import { makeFakePrisma } from "../channels/test-prisma";
 import type { SafeFetchDeps, SafeRequest } from "./safe-fetch";
 
 describe("connector catalog", () => {
-  it("keeps Calendly and HubSpot (hidden from the gallery) and offers custom", () => {
+  it("keeps Calendly and HubSpot (hidden from the gallery) and offers Odoo and custom", () => {
     expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "odoo", "custom"]);
     expect(CONNECTOR_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.provider)).toEqual(["odoo", "custom"]);
     const odoo = catalogEntry("odoo")!;
+    expect(odoo.name).toEqual({ en: "Odoo", ar: "أودو" });
     expect(odoo.authKind).toBe("apikey");
     expect(availability(odoo, {} as never)).toEqual({ available: true, unavailableReason: null });
     for (const t of ODOO_TOOL_NAMES) expect(odoo.kindOverrides?.[t]).toBe("read");

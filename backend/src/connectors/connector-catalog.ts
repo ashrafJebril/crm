@@ -88,7 +88,7 @@ export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
   },
   {
     provider: "odoo",
-    name: { en: "Odoo", ar: "Odoo" },
+    name: { en: "Odoo", ar: "أودو" },
     description: {
       en: "Let the agent look up customers, products and orders in your Odoo.",
       ar: "يتيح للوكيل البحث عن العملاء والمنتجات والطلبات في Odoo لديك.",
