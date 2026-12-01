@@ -299,6 +299,18 @@ export const num = (n: number) => new Intl.NumberFormat("en-US").format(n);
 
 export type OdooField = "url" | "db" | "login" | "apiKey";
 
+/** The Odoo address with `https://` added when it has no scheme (`yourcompany.odoo.com`). */
+export function withOdooScheme(raw: string): string {
+  const v = raw.trim();
+  if (!v) return "";
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`;
+}
+
+/** Odoo is connected through POST /connectors/odoo (connectors.manage); OAuth providers need connectors.create. */
+export function canConnectProvider(provider: string, can: Can): boolean {
+  return can(provider === "odoo" ? "connectors.manage" : "connectors.create");
+}
+
 /**
  * Early feedback for the Odoo form; the backend stays the authority. https
  * only, plus http loopback in dev (matching the backend's non-production
@@ -312,12 +324,13 @@ export function odooFormErrors(
   const out: Partial<Record<OdooField, string>> = {};
   let u: URL | null = null;
   try {
-    u = new URL(v.url.trim());
+    u = new URL(withOdooScheme(v.url));
   } catch {
     u = null;
   }
   const okUrl = !!u && (u.protocol === "https:" || (opts.dev && u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1")));
   if (!okUrl) out.url = tx("Enter your Odoo's https address.", "أدخل عنوان Odoo الخاص بك الذي يبدأ بـ https.");
+  else if (u && (u.username || u.password)) out.url = tx("Remove the user name and password from the address.", "احذف اسم المستخدم وكلمة المرور من العنوان.");
   const db = v.db.trim();
   if (!db || db.length > 200) out.db = tx("Enter the database name (up to 200 characters).", "أدخل اسم قاعدة البيانات (حتى 200 حرف).");
   const login = v.login.trim();
