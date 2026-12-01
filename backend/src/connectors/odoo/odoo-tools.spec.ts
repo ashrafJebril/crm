@@ -6,6 +6,7 @@ const ALL = [
   "sale_order_count", "customer_rank", "default_code", "list_price", "currency_id", "categ_id",
   "qty_available", "description_sale", "sale_ok", "partner_id", "date_order", "state", "amount_total",
   "delivery_status", "product_id", "product_uom_qty", "price_unit", "price_subtotal", "order_id",
+  "user_ids", "type", "is_storable",
 ];
 
 const LINE_ALL = ["product_id", "product_uom_qty", "price_unit", "price_subtotal"];
@@ -44,13 +45,13 @@ describe("odoo tools", () => {
     expect(calls[0]).toEqual({
       model: "res.partner",
       method: "search_read",
-      args: [["|", "|", "|", ["name", "ilike", "sara"], ["email", "ilike", "sara"], ["phone", "ilike", "sara"], ["mobile", "ilike", "sara"]]],
+      args: [["&", "&", ["user_ids", "=", false], ["type", "!=", "private"], "|", "|", "|", ["name", "ilike", "sara"], ["email", "ilike", "sara"], ["phone", "ilike", "sara"], ["mobile", "ilike", "sara"]]],
       kwargs: { fields: ["name", "email", "phone", "mobile", "city", "country_id"], limit: 10, order: "customer_rank desc, name" },
     });
   });
 
   it("skips missing fields in domain and fields", async () => {
-    const { s, calls } = fake({ missing: ["mobile"] });
+    const { s, calls } = fake({ missing: ["mobile", "user_ids", "type"] });
     await runOdooTool(s, "search_customers", { query: "x" });
     expect(JSON.stringify(calls[0].args)).not.toContain("mobile");
     expect(calls[0].kwargs?.fields).not.toContain("mobile");
@@ -82,7 +83,36 @@ describe("odoo tools", () => {
     expect(await runOdooTool(s, "get_customer", { id: 5 })).toEqual({ ok: false, error: "not_found" });
     expect(calls[0].method).toBe("read");
     expect(calls[0].args).toEqual([[5]]);
-    expect(calls[0].kwargs?.fields).toEqual(["name", "email", "phone", "mobile", "city", "country_id", "street", "commercial_company_name", "sale_order_count"]);
+    expect(calls[0].kwargs?.fields).toEqual(["name", "email", "phone", "mobile", "city", "country_id", "street", "commercial_company_name", "sale_order_count", "user_ids", "type"]);
+  });
+
+  it("customer tools say to serve only the person in the conversation", () => {
+    for (const n of ["search_customers", "get_customer"]) {
+      const d = ODOO_TOOLS.find((t) => t.name === n)!.description!;
+      expect(d).toMatch(/only to identify or serve the person in this conversation/);
+      expect(d).toMatch(/never reveal one customer's contact details to someone else/);
+    }
+  });
+
+  it("search_customers excludes internal users and private addresses only when the fields exist", async () => {
+    const both = fake();
+    await runOdooTool(both.s, "search_customers", { query: "x" });
+    expect(both.calls[0].args[0]).toEqual(["&", "&", ["user_ids", "=", false], ["type", "!=", "private"], "|", "|", "|", ["name", "ilike", "x"], ["email", "ilike", "x"], ["phone", "ilike", "x"], ["mobile", "ilike", "x"]]);
+    const noType = fake({ missing: ["type"] });
+    await runOdooTool(noType.s, "search_customers", { query: "x" });
+    expect(noType.calls[0].args[0]).toEqual(["&", ["user_ids", "=", false], "|", "|", "|", ["name", "ilike", "x"], ["email", "ilike", "x"], ["phone", "ilike", "x"], ["mobile", "ilike", "x"]]);
+    expect(noType.calls[0].kwargs?.fields).toEqual(["name", "email", "phone", "mobile", "city", "country_id"]);
+  });
+
+  it("get_customer refuses internal users and private addresses and hides the helper fields", async () => {
+    const read = (rec: Record<string, unknown>) => fake({ results: { "res.partner.read": [{ id: 4, name: "Sara", ...rec }] } }).s;
+    expect(await runOdooTool(read({ user_ids: [2], type: "contact" }), "get_customer", { id: 4 })).toEqual({ ok: false, error: "not_found" });
+    expect(await runOdooTool(read({ user_ids: [], type: "private" }), "get_customer", { id: 4 })).toEqual({ ok: false, error: "not_found" });
+    expect(await runOdooTool(read({ user_ids: [], type: "contact" }), "get_customer", { id: 4 })).toEqual({ ok: true, data: { id: 4, name: "Sara" } });
+    const old = fake({ missing: ["user_ids", "type"], results: { "res.partner.read": [{ id: 4, name: "Sara" }] } });
+    expect(await runOdooTool(old.s, "get_customer", { id: 4 })).toEqual({ ok: true, data: { id: 4, name: "Sara" } });
+    expect(old.calls[0].kwargs?.fields).not.toContain("user_ids");
+    expect(old.calls[0].kwargs?.fields).not.toContain("type");
   });
 
   it("search_products filters sale_ok and omits absent qty_available", async () => {
@@ -99,6 +129,38 @@ describe("odoo tools", () => {
     const r = await runOdooTool(s, "get_product", { id: 2 });
     expect(r).toEqual({ ok: true, data: { id: 2, name: "A", description_sale: null } });
     expect(calls[0].kwargs?.fields).toContain("description_sale");
+  });
+
+  it("returns qty_available only for storable products (Odoo 18+: is_storable)", async () => {
+    const { s, calls } = fake({
+      missing: ["type"],
+      results: { "product.product.search_read": [{ id: 1, name: "Desk", qty_available: 4, is_storable: true }, { id: 2, name: "Fee", qty_available: 0, is_storable: false }] },
+    });
+    const r = await runOdooTool(s, "search_products", { query: "d" });
+    expect(r).toEqual({ ok: true, data: [{ id: 1, name: "Desk", qty_available: 4 }, { id: 2, name: "Fee" }] });
+    expect(calls[0].kwargs?.fields).toEqual(expect.arrayContaining(["qty_available", "is_storable"]));
+  });
+
+  it("returns qty_available only for storable products (Odoo 16/17: type or detailed_type)", async () => {
+    const v17 = fake({
+      missing: ["is_storable"],
+      results: { "product.product.read": [{ id: 1, name: "Desk", qty_available: 4, type: "product" }] },
+    });
+    expect(await runOdooTool(v17.s, "get_product", { id: 1 })).toEqual({ ok: true, data: { id: 1, name: "Desk", qty_available: 4 } });
+    expect(v17.calls[0].kwargs?.fields).toEqual(expect.arrayContaining(["qty_available", "type"]));
+    const consu = fake({ missing: ["is_storable"], results: { "product.product.read": [{ id: 1, name: "Pen", qty_available: 0, type: "consu" }] } });
+    expect(await runOdooTool(consu.s, "get_product", { id: 1 })).toEqual({ ok: true, data: { id: 1, name: "Pen" } });
+    const detailed = fake({ missing: ["is_storable", "type"], results: { "product.product.read": [{ id: 1, name: "Desk", qty_available: 3, detailed_type: "product" }] } });
+    // detailed_type is not in ALL; add it via a custom fieldsOf below.
+    detailed.s.fieldsOf = async () => new Set([...ALL.filter((f) => f !== "is_storable" && f !== "type"), "detailed_type"]);
+    expect(await runOdooTool(detailed.s, "get_product", { id: 1 })).toEqual({ ok: true, data: { id: 1, name: "Desk", qty_available: 3 } });
+    expect(detailed.calls[0].kwargs?.fields).toContain("detailed_type");
+  });
+
+  it("omits qty_available when no storable field exists", async () => {
+    const { s, calls } = fake({ missing: ["is_storable", "type"], results: { "product.product.read": [{ id: 1, name: "Desk", qty_available: 4 }] } });
+    expect(await runOdooTool(s, "get_product", { id: 1 })).toEqual({ ok: true, data: { id: 1, name: "Desk" } });
+    expect(calls[0].kwargs?.fields).not.toContain("qty_available");
   });
 
   it("search_orders validates and orders", async () => {
@@ -127,6 +189,17 @@ describe("odoo tools", () => {
     });
     expect(calls[1].model).toBe("sale.order.line");
     expect(calls[1].args).toEqual([[["order_id", "=", 3]]]);
+    expect(calls[1].kwargs?.limit).toBe(200);
+  });
+
+  it("get_order marks lines_truncated when 200 lines come back", async () => {
+    const lines = Array.from({ length: 200 }, (_, i) => ({ id: i + 1, price_unit: 1 }));
+    const { s } = fake({ results: { "sale.order.read": [{ id: 3, name: "S3" }], "sale.order.line.search_read": lines } });
+    const r = (await runOdooTool(s, "get_order", { id: 3 })) as { ok: true; data: any };
+    expect(r.data.lines).toHaveLength(200);
+    expect(r.data.lines_truncated).toBe(true);
+    const few = fake({ results: { "sale.order.read": [{ id: 3, name: "S3" }], "sale.order.line.search_read": lines.slice(0, 5) } });
+    expect(((await runOdooTool(few.s, "get_order", { id: 3 })) as any).data).not.toHaveProperty("lines_truncated");
   });
 
   it("get_order not found", async () => {

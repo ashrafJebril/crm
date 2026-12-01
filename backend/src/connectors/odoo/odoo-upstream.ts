@@ -65,7 +65,14 @@ export class OdooUpstream implements ConnectorUpstream {
     return { serverName: "Odoo", uid, accountLabel };
   }
 
-  async listTools(): Promise<UpstreamTool[]> {
+  /** Logs in with the stored key (a refused key throws UpstreamAuthError). */
+  private authenticate(target: UpstreamTarget, c: OdooCredentials): Promise<number> {
+    return this.client.authenticate(target.url, c.db, c.login, c.apiKey);
+  }
+
+  /** Authenticates first, so a rescan checks the credentials. */
+  async listTools(target: UpstreamTarget): Promise<UpstreamTool[]> {
+    await this.authenticate(target, this.creds(target));
     return [...ODOO_TOOLS];
   }
 
@@ -74,7 +81,7 @@ export class OdooUpstream implements ConnectorUpstream {
     return {
       kw: (model, method, args, kwargs) => this.client.executeKw(target.url, auth, model, method, args, kwargs),
       fieldsOf: async (model) => {
-        const key = `${target.url}|${c.db}|${model}`;
+        const key = `${target.url}|${c.db}|${c.login}|${model}`;
         const hit = this.fieldCache.get(key);
         if (hit && this.now() - hit.at < FIELDS_TTL_MS) return hit.fields;
         try {
@@ -103,7 +110,7 @@ export class OdooUpstream implements ConnectorUpstream {
 
   async callTool(target: UpstreamTarget, name: string, args: Record<string, unknown>): Promise<UpstreamCallResult> {
     const c = this.creds(target);
-    const auth = () => this.client.authenticate(target.url, c.db, c.login, c.apiKey);
+    const auth = () => this.authenticate(target, c);
     let result;
     try {
       result = await this.run(target, c, c.uid ?? (await auth()), name, args);

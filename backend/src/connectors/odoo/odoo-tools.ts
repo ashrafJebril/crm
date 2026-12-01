@@ -20,6 +20,11 @@ const PRODUCT_DETAIL = [...PRODUCT_FIELDS, "description_sale"];
 const ORDER_FIELDS = ["name", "partner_id", "date_order", "state", "amount_total", "currency_id"];
 const ORDER_DETAIL = [...ORDER_FIELDS, "delivery_status"];
 const LINE_FIELDS = ["product_id", "product_uom_qty", "price_unit", "price_subtotal"];
+const LINE_LIMIT = 200;
+/** Read to decide, never returned. */
+const CUSTOMER_GUARD = ["user_ids", "type"];
+const STORABLE_HELPERS = ["is_storable", "type", "detailed_type"];
+const PRIVACY = " Use only to identify or serve the person in this conversation; never reveal one customer's contact details to someone else.";
 
 const idSchema = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };
 const limitProp = { type: "integer", minimum: 1, maximum: MAX_LIMIT, description: "Max results (default 10, max 50)." };
@@ -27,12 +32,12 @@ const limitProp = { type: "integer", minimum: 1, maximum: MAX_LIMIT, description
 export const ODOO_TOOLS: readonly UpstreamTool[] = [
   {
     name: "search_customers",
-    description: "Find customers by name, email or phone; returns id, name, email, phone, mobile, city and country.",
+    description: `Find customers by name, email or phone; returns id, name, email, phone, mobile, city and country.${PRIVACY}`,
     inputSchema: { type: "object", properties: { query: { type: "string", maxLength: MAX_QUERY }, limit: limitProp }, required: ["query"] },
   },
   {
     name: "get_customer",
-    description: "Get one customer by id; returns the search fields plus street, company name and number of sale orders.",
+    description: `Get one customer by id; returns the search fields plus street, company name and number of sale orders.${PRIVACY}`,
     inputSchema: idSchema,
   },
   {
@@ -98,37 +103,99 @@ function queryOf(v: unknown): string | { error: string } {
   return v.trim();
 }
 
-/** `[fixed AND (a OR b OR ...)]` in Odoo prefix notation. */
-function textDomain(fixed: unknown[] | null, fields: string[], q: string): unknown[] {
+/** `[fixed1 AND fixed2 AND ... AND (a OR b OR ...)]` in Odoo prefix notation. */
+function textDomain(fixed: unknown[][], fields: string[], q: string): unknown[] {
   const terms = fields.map((f) => [f, "ilike", q]);
   const ors = [...Array(terms.length - 1).fill("|"), ...terms];
-  return fixed ? ["&", fixed, ...ors] : ors;
+  return [...Array(fixed.length).fill("&"), ...fixed, ...ors];
 }
 
-async function searchText(s: OdooSession, model: string, fixedField: [string, string, unknown] | null, textFields: string[], wanted: string[], args: Record<string, unknown>, orderOf?: (have: Set<string>) => string): Promise<OdooToolResult> {
+/** Per-model extra read fields (decided on, then dropped) and the record filter. */
+interface Shape {
+  extra: string[];
+  /** Wanted fields never to read. */
+  skip?: string[];
+  /** null drops the record; otherwise the record to return (helpers removed). */
+  shape: (rec: Record<string, unknown>) => Record<string, unknown> | null;
+}
+
+/** Customers: drop internal users and private addresses. */
+function customerShape(have: Set<string>): Shape {
+  const extra = keep(CUSTOMER_GUARD, have);
+  return {
+    extra,
+    shape: (rec) => {
+      if (Array.isArray(rec.user_ids) && rec.user_ids.length > 0) return null;
+      if (rec.type === "private") return null;
+      const out = { ...rec };
+      for (const f of extra) delete out[f];
+      return out;
+    },
+  };
+}
+
+/** Products: qty_available only for storable products (18+: is_storable; 16/17: type/detailed_type "product"). */
+function productShape(have: Set<string>): Shape {
+  const helpers = keep(STORABLE_HELPERS, have);
+  return {
+    extra: helpers,
+    // No way to tell storable products apart: never read the stock.
+    skip: helpers.length ? [] : ["qty_available"],
+    shape: (rec) => {
+      const storable = have.has("is_storable") ? rec.is_storable === true : rec.type === "product" || rec.detailed_type === "product";
+      const out = { ...rec };
+      for (const f of helpers) delete out[f];
+      if (!storable) delete out.qty_available;
+      return out;
+    },
+  };
+}
+
+/** The fields to read: the wanted ones (or null when none exist) plus the shape's helpers. */
+function readFields(wanted: string[], have: Set<string>, shape?: Shape): string[] | null {
+  const fields = keep(wanted, have).filter((f) => !shape?.skip?.includes(f));
+  if (!fields.length) return null;
+  return shape ? [...fields, ...shape.extra.filter((f) => !fields.includes(f))] : fields;
+}
+
+/** Reads by id. Searches filter customers in the domain instead. */
+const shapeOf: Record<string, ((have: Set<string>) => Shape) | undefined> = {
+  "res.partner": customerShape,
+  "product.product": productShape,
+};
+const searchShapeOf: Record<string, ((have: Set<string>) => Shape) | undefined> = {
+  "product.product": productShape,
+};
+
+async function searchText(s: OdooSession, model: string, fixedFields: Array<[string, string, unknown]>, textFields: string[], wanted: string[], args: Record<string, unknown>, orderOf?: (have: Set<string>) => string): Promise<OdooToolResult> {
   const q = queryOf(args.query);
   if (typeof q !== "string") return fail(q.error);
   const have = await s.fieldsOf(model);
   const search = keep(textFields, have);
   if (!search.length) return fail("search is not available on this Odoo");
-  const fixed = fixedField && have.has(fixedField[0]) ? fixedField : null;
-  const fields = keep(wanted, have);
-  if (!fields.length) return fail(noFields(model));
+  const fixed = fixedFields.filter((f) => have.has(f[0]));
+  const shape = searchShapeOf[model]?.(have);
+  const fields = readFields(wanted, have, shape);
+  if (!fields) return fail(noFields(model));
   const kwargs: Record<string, unknown> = { fields, limit: limitOf(args.limit) };
   if (orderOf) kwargs.order = orderOf(have);
   const rows = await s.kw(model, "search_read", [textDomain(fixed, search, q)], kwargs);
-  return { ok: true, data: (Array.isArray(rows) ? rows : []).map(normalizeRecord) };
+  const recs = (Array.isArray(rows) ? rows : []).map(normalizeRecord);
+  return { ok: true, data: shape ? recs.map(shape.shape).filter((r): r is Record<string, unknown> => r !== null) : recs };
 }
 
 async function getOne(s: OdooSession, model: string, wanted: string[], args: Record<string, unknown>): Promise<{ id: number; rec: Record<string, unknown>; have: Set<string> } | OdooToolResult> {
   const id = posInt(args.id);
   if (id === null) return fail("id must be a positive integer");
   const have = await s.fieldsOf(model);
-  const fields = keep(wanted, have);
-  if (!fields.length) return fail(noFields(model));
+  const shape = shapeOf[model]?.(have);
+  const fields = readFields(wanted, have, shape);
+  if (!fields) return fail(noFields(model));
   const rows = await s.kw(model, "read", [[id]], { fields });
   if (!Array.isArray(rows) || !rows.length) return fail("not_found");
-  return { id, rec: normalizeRecord(rows[0]), have };
+  const rec = shape ? shape.shape(normalizeRecord(rows[0])) : normalizeRecord(rows[0]);
+  if (!rec) return fail("not_found");
+  return { id, rec, have };
 }
 
 const isResult = (v: unknown): v is OdooToolResult => typeof v === "object" && v !== null && "ok" in v;
@@ -136,9 +203,9 @@ const isResult = (v: unknown): v is OdooToolResult => typeof v === "object" && v
 export async function runOdooTool(s: OdooSession, name: string, args: Record<string, unknown>): Promise<OdooToolResult> {
   switch (name) {
     case "search_customers":
-      return searchText(s, "res.partner", null, ["name", "email", "phone", "mobile"], CUSTOMER_FIELDS, args, (have) => (have.has("customer_rank") ? "customer_rank desc, name" : "name"));
+      return searchText(s, "res.partner", [["user_ids", "=", false], ["type", "!=", "private"]], ["name", "email", "phone", "mobile"], CUSTOMER_FIELDS, args, (have) => (have.has("customer_rank") ? "customer_rank desc, name" : "name"));
     case "search_products":
-      return searchText(s, "product.product", ["sale_ok", "=", true], ["name", "default_code"], PRODUCT_FIELDS, args);
+      return searchText(s, "product.product", [["sale_ok", "=", true]], ["name", "default_code"], PRODUCT_FIELDS, args);
     case "get_customer":
     case "get_product": {
       const customer = name === "get_customer";
@@ -181,8 +248,9 @@ export async function runOdooTool(s: OdooSession, name: string, args: Record<str
       if (isResult(r)) return r;
       const lineFields = keep(LINE_FIELDS, await s.fieldsOf("sale.order.line"));
       if (!lineFields.length || !r.have.size) return { ok: true, data: { ...r.rec, lines: [] } };
-      const lines = await s.kw("sale.order.line", "search_read", [[["order_id", "=", r.id]]], { fields: lineFields });
-      return { ok: true, data: { ...r.rec, lines: (Array.isArray(lines) ? lines : []).map(normalizeRecord) } };
+      const raw = await s.kw("sale.order.line", "search_read", [[["order_id", "=", r.id]]], { fields: lineFields, limit: LINE_LIMIT });
+      const lines = (Array.isArray(raw) ? raw : []).map(normalizeRecord);
+      return { ok: true, data: { ...r.rec, lines, ...(lines.length >= LINE_LIMIT ? { lines_truncated: true } : {}) } };
     }
     default:
       return fail("unknown tool");

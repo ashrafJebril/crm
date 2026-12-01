@@ -21,7 +21,7 @@ const odoo = (w: World, over: Record<string, unknown> = {}) =>
     name: "Odoo",
     authKind: "apikey",
     headersEnc: sealJson({ db: "d", login: "l", apiKey: "k" }),
-    tools: [tool("search_customers", "read", "read", { description: "Find customers.‮  in Odoo" })],
+    tools: [tool("search_customers", "read", "read", { description: "Find customers.\u202E  in Odoo" })],
     ...over,
   });
 

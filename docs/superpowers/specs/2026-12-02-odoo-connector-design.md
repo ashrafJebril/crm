@@ -140,6 +140,7 @@ becomes the second card.
   OAuth connectors. Extend it: an `UpstreamAuthError` on an `apikey`
   connector calls `attention.markNeedsReconnect(conn, "upstream_unauthorized")`.
   `rescan` does the same on an auth error. Custom connectors are unchanged.
+- `OdooUpstream.listTools` authenticates before returning the tools, so a rescan checks the stored credentials (a refused key throws `UpstreamAuthError`).
 - **Reconnect** for an Odoo connector opens the Odoo form (not the OAuth
   popup) and calls `POST /api/connectors/odoo` again, which, finding the
   existing `needs_reconnect` row, runs the same check, re-seals credentials
@@ -178,6 +179,12 @@ match case-insensitively (`ilike`). Only the listed fields are read.
 | `get_order` | `id` | `sale.order` + `sale.order.line` | the above + lines (product name, quantity, unit price, subtotal), delivery status if available |
 
 `customer_rank` is not used as a filter: Odoo leaves it at 0 for many real customers (it rises only with invoicing and some flows).
+
+Customer privacy: `search_customers` and `get_customer` skip internal users (`user_ids` set) and private addresses (`type = private`), each only where the field exists, and their descriptions tell the agent to use them only for the person in the conversation and never to reveal one customer's contact details to someone else.
+
+Stock: `qty_available` is returned only for storable products (Odoo 18+ `is_storable`; 16/17 `type`/`detailed_type = product`), and omitted when none of those fields exists; the helper fields are never returned.
+
+Order lines: `get_order` reads at most 200 lines and adds `lines_truncated: true` when it hits that cap.
 
 Tool names are plain (`search_customers`, …); `l` already prefixes each
 server's tools with the server name, so they don't collide. Each tool has a

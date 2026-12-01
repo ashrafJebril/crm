@@ -19,12 +19,13 @@ import { parseSseMessages, safeFetch, SafeFetchError, type SafeFetchDeps } from 
  */
 export interface UpstreamTarget {
   url: string;
-  /** Authorization and/or custom headers (never logged). */
+  /** Authorization and/or custom headers (never logged; nor is `odoo`). */
   headers: Record<string, string>;
   /** A curated URL from code/env (may be a loopback stub outside production). */
   trusted: boolean;
   /** Set for in-process providers (e.g. "odoo"). */
   provider?: string;
+  /** Odoo database, login, API key and uid (never logged). */
   odoo?: OdooCredentials;
 }
 

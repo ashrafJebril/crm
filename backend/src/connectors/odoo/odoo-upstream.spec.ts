@@ -41,8 +41,17 @@ describe("OdooUpstream", () => {
     expect((await up.initialize(target)).accountLabel).toBe("a@b.c");
   });
 
-  it("listTools equals ODOO_TOOLS", async () => {
-    expect(await new OdooUpstream().listTools()).toEqual([...ODOO_TOOLS]);
+  it("listTools authenticates, then equals ODOO_TOOLS", async () => {
+    const { up } = make(ok);
+    expect(await up.listTools(target)).toEqual([...ODOO_TOOLS]);
+    expect(up.client.authenticate).toHaveBeenCalledWith(target.url, "acme", "a@b.c", "k");
+  });
+
+  it("listTools rejects a bad key with UpstreamAuthError", async () => {
+    const { up } = make(ok, async () => {
+      throw new UpstreamAuthError(401);
+    });
+    await expect(up.listTools(target)).rejects.toBeInstanceOf(UpstreamAuthError);
   });
 
   it("re-authenticates once on an auth error", async () => {
@@ -115,6 +124,15 @@ describe("OdooUpstream", () => {
     expect(fg()).toBe(first);
     t = 10 * 60 * 1000 + 1;
     await up.callTool(target, "search_customers", { query: "x" });
+    expect(fg()).toBe(first * 2);
+  });
+
+  it("keys the fields cache by login too", async () => {
+    const { up, calls } = make(ok);
+    const fg = () => calls.filter((c) => c[3] === "fields_get").length;
+    await up.callTool(target, "search_customers", { query: "x" });
+    const first = fg();
+    await up.callTool({ ...target, odoo: { ...target.odoo!, login: "other@b.c" } }, "search_customers", { query: "x" });
     expect(fg()).toBe(first * 2);
   });
 });
