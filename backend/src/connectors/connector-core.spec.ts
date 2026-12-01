@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Readable } from "node:stream";
-import { availability, catalogEntry, CONNECTOR_CATALOG, CONNECTOR_PROVIDERS, curatedUrl } from "./connector-catalog";
+import { availability, catalogEntry, CONNECTOR_CATALOG, CONNECTOR_PROVIDERS, curatedUrl, ODOO_TOOL_NAMES } from "./connector-catalog";
 import { CONNECTOR_ERROR_KEYS, connectorError, connectorErrorStatus } from "./connector-errors";
 import { applyPatch, initialTools, isExposed, kindOf, ToolPatchError } from "./connector-tools";
 import { validateArgs } from "./connector-args";
@@ -13,8 +13,13 @@ import type { SafeFetchDeps, SafeRequest } from "./safe-fetch";
 
 describe("connector catalog", () => {
   it("keeps Calendly and HubSpot (hidden from the gallery) and offers custom", () => {
-    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "custom"]);
-    expect(CONNECTOR_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.provider)).toEqual(["custom"]);
+    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "odoo", "custom"]);
+    expect(CONNECTOR_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.provider)).toEqual(["odoo", "custom"]);
+    const odoo = catalogEntry("odoo")!;
+    expect(odoo.authKind).toBe("apikey");
+    expect(availability(odoo, {} as never)).toEqual({ available: true, unavailableReason: null });
+    for (const t of ODOO_TOOL_NAMES) expect(odoo.kindOverrides?.[t]).toBe("read");
+    expect([...(odoo.defaultOn ?? [])]).toEqual([...ODOO_TOOL_NAMES]);
     for (const p of CONNECTOR_PROVIDERS) expect(catalogEntry(p)).not.toBeNull();
     expect(availability(catalogEntry("hubspot")!, {} as never)).toEqual({ available: false, unavailableReason: "not_configured" });
     expect(availability(catalogEntry("hubspot")!, { HUBSPOT_MCP_CLIENT_ID: "a", HUBSPOT_MCP_CLIENT_SECRET: "b" } as never)).toEqual({ available: true, unavailableReason: null });

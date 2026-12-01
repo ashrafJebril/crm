@@ -22,6 +22,7 @@ export const CONNECTOR_ERROR_COPY: Record<string, [string, string]> = {
   ],
   "connectors.not_found": ["This connector no longer exists.", "هذا الموصل لم يعد موجودًا."],
   "connectors.custom_limit": ["You can add up to 10 custom connectors.", "يمكنك إضافة 10 موصلات مخصصة كحد أقصى."],
+  "connectors.odoo_exists": ["Odoo is already connected. Disconnect it first to connect a different Odoo.", "Odoo مربوط بالفعل. افصله أولًا لربط Odoo آخر."],
   "connectors.version_conflict": ["Someone else changed this connector", "عدّل شخص آخر هذا الموصل"],
   "connectors.disconnected": ["This connector is disconnected. Connect it again first.", "هذا الموصل مفصول. أعد ربطه أولًا."],
   "connectors.needs_reconnect": ["This connector needs reconnecting first.", "يحتاج هذا الموصل إلى إعادة الربط أولًا."],

@@ -20,6 +20,7 @@ export const SKILL_ICON: Record<SkillKey, SkillIcon> = {
 export const PROVIDER_NAME: Record<string, string> = {
   calendly: "Calendly",
   hubspot: "HubSpot",
+  odoo: "Odoo",
   custom: "MCP",
 };
 

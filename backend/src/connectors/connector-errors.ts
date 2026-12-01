@@ -18,6 +18,7 @@ const STATUS = {
   "connectors.write_access_requires_manage": 403,
   "connectors.not_found": 404,
   "connectors.custom_limit": 409,
+  "connectors.odoo_exists": 409,
   "connectors.version_conflict": 409,
   "connectors.disconnected": 409,
   "connectors.needs_reconnect": 409,

@@ -2146,7 +2146,7 @@ export interface ConnectorCard {
   provider: string;
   name: { en: string; ar: string };
   description: { en: string; ar: string };
-  authKind: "oauth" | "headers" | "none" | null;
+  authKind: "oauth" | "headers" | "none" | "apikey" | null;
   available: boolean;
   unavailableReason: "not_configured" | "coming_soon" | null;
   connectors: ConnectorSummary[];

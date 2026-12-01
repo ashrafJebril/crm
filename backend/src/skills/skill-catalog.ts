@@ -12,7 +12,7 @@ export const SKILL_TEXT_MAX = 1000;
 export const SKILL_TAGS_MAX = 20;
 export const AGENT_TOOL_CALL_RETENTION_DAYS = 90;
 /** The SP-23 connector providers (type only here; SP-23 owns the Connector model). */
-export const CONNECTOR_PROVIDERS = ["calendly", "hubspot", "custom"] as const;
+export const CONNECTOR_PROVIDERS = ["calendly", "hubspot", "odoo", "custom"] as const;
 export type ConnectorProvider = (typeof CONNECTOR_PROVIDERS)[number];
 
 export const SKILL_KEYS = ["booking", "customer_records", "photos", "support_tickets", "lead_capture", "calendly_scheduling"] as const;

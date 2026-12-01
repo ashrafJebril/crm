@@ -10,8 +10,10 @@ export const OAUTH_STATE_TTL_MS = 10 * 60_000;
 export const CUSTOM_CONNECTORS_MAX = 10;
 export const PATCH_TOOLS_MAX = 200;
 
-export type GalleryProvider = "calendly" | "hubspot" | "custom";
-export type AuthKind = "oauth" | "headers" | "none";
+export type GalleryProvider = "calendly" | "hubspot" | "odoo" | "custom";
+export type AuthKind = "oauth" | "headers" | "none" | "apikey";
+
+export const ODOO_TOOL_NAMES = ["search_customers", "get_customer", "search_products", "get_product", "search_orders", "get_order"] as const;
 export type ToolKind = "read" | "write";
 
 export interface CatalogEntry {
@@ -37,7 +39,7 @@ export interface CatalogEntry {
   requiresEnv?: readonly string[];
 }
 
-/** Only the custom connector is offered; Calendly and HubSpot stay for existing connections. */
+/** Odoo and custom are offered; Calendly and HubSpot stay for existing connections. */
 export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
   {
     provider: "calendly",
@@ -83,6 +85,24 @@ export const CONNECTOR_CATALOG: readonly CatalogEntry[] = [
     urlEnv: "CONNECTOR_HUBSPOT_MCP_URL",
     defaultUrl: "https://mcp.hubspot.com",
     requiresEnv: ["HUBSPOT_MCP_CLIENT_ID", "HUBSPOT_MCP_CLIENT_SECRET"],
+  },
+  {
+    provider: "odoo",
+    name: { en: "Odoo", ar: "Odoo" },
+    description: {
+      en: "Let the agent look up customers, products and orders in your Odoo.",
+      ar: "يتيح للوكيل البحث عن العملاء والمنتجات والطلبات في Odoo لديك.",
+    },
+    authKind: "apikey",
+    defaultOn: ODOO_TOOL_NAMES,
+    kindOverrides: {
+      search_customers: "read",
+      get_customer: "read",
+      search_products: "read",
+      get_product: "read",
+      search_orders: "read",
+      get_order: "read",
+    },
   },
   {
     provider: "custom",
