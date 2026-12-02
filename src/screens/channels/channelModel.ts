@@ -415,3 +415,14 @@ export function landlineView(c: ChannelDto, now: number, resendOverride?: string
   const secondsLeft = resendAt > now ? Math.ceil((resendAt - now) / 1000) : 0;
   return { stage, step, phone: c.phoneNumber, secondsLeft, canRequestCode: step === "code" && secondsLeft === 0 };
 }
+
+/* ── Comment auto-reply ─────────────────────────────────────────────────── */
+
+/**
+ * The public reply posted under a keyword comment. It is required: without
+ * it the commenter gets the DM but their comment looks ignored on the post.
+ * A rule saved before it was required gets a default the owner can edit.
+ */
+export function commentReplyOrDefault(saved: string | null | undefined, tx: Tx): string {
+  return saved?.trim() || tx("Sent you a message 📩", "بعتنالك عالخاص 📩");
+}

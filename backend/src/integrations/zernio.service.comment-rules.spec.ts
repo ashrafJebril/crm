@@ -38,7 +38,7 @@ function build(
           matchMode: "contains",
           platformPostId: null,
           dmMessage: "أهلاً! شو نوع محلك؟",
-          commentReply: null,
+          commentReply: "بعتنالك عالخاص 📩",
           replyOncePerPerson: true,
           dmDelaySeconds: 0,
           handoffToAgent: true,
@@ -59,7 +59,7 @@ function build(
     automationId: null,
     matchMode: "contains",
     platformPostId: null,
-    commentReply: null,
+    commentReply: "بعتنالك عالخاص 📩",
     replyOncePerPerson: true,
     dmDelaySeconds: 0,
     handoffToAgent: true,
@@ -132,6 +132,25 @@ function build(
   return { svc, prisma, client, realtime };
 }
 
+const RULE_NO_REPLY = {
+  id: "rule-1",
+  workspaceId: WS,
+  platform: "instagram",
+  accountId: ACCOUNT,
+  automationId: null,
+  keywords: JSON.stringify(["كيوي"]),
+  matchMode: "contains",
+  platformPostId: null,
+  dmMessage: "hi?",
+  commentReply: null,
+  replyOncePerPerson: true,
+  dmDelaySeconds: 0,
+  handoffToAgent: true,
+  enabled: false,
+  enabledAt: null,
+  disabledAt: null,
+};
+
 describe("ZernioService — comment auto-reply rules", () => {
   describe("tenancy", () => {
     it("refuses to save a rule for an account this workspace does not own", async () => {
@@ -143,6 +162,7 @@ describe("ZernioService — comment auto-reply rules", () => {
           accountId: "someone-elses-account",
           keywords: ["كيوي"],
           dmMessage: "hi?",
+          commentReply: "بعتنالك عالخاص 📩",
         }),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(client.createCommentAutomation).not.toHaveBeenCalled();
@@ -169,6 +189,7 @@ describe("ZernioService — comment auto-reply rules", () => {
         accountId: ACCOUNT,
         keywords: [" كيوي ", "", "kewy"],
         dmMessage: "  أهلاً! شو نوع محلك؟  ",
+        commentReply: "بعتنالك عالخاص 📩",
       });
       expect(client.createCommentAutomation).not.toHaveBeenCalled();
       // Blank keywords dropped, the rest trimmed.
@@ -182,19 +203,39 @@ describe("ZernioService — comment auto-reply rules", () => {
       // but cannot DM a commenter at all, so such a rule could never work.
       const { svc } = build({ ownChannel: { kind: "tiktok", status: "connected" } });
       await expect(
-        svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: ["x"], dmMessage: "hi?" }),
+        svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: ["x"], dmMessage: "hi?", commentReply: "بعتنالك عالخاص 📩" }),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it("rejects an empty keyword list", async () => {
       const { svc } = build({ rule: null });
       await expect(
-        svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: ["  "], dmMessage: "hi?" }),
+        svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: ["  "], dmMessage: "hi?", commentReply: "بعتنالك عالخاص 📩" }),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it("rejects a rule with no public reply on the comment", async () => {
+      // Without it the commenter gets the DM but their comment looks ignored
+      // to everyone else reading the post.
+      const { svc, prisma } = build({ rule: null });
+      for (const commentReply of [undefined, null, "   "]) {
+        await expect(
+          svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: ["x"], dmMessage: "hi?", commentReply }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      }
+      expect(prisma.commentAutoReply.upsert).not.toHaveBeenCalled();
     });
   });
 
   describe("enabling", () => {
+    it("refuses to switch on a rule saved without a public reply", async () => {
+      // Rules saved before the reply was required: they must be edited first,
+      // or they would go on DMing people while leaving their comments unanswered.
+      const { svc, client } = build({ rule: { ...RULE_NO_REPLY } });
+      await expect(svc.enableCommentRule(WS, "rule-1")).rejects.toBeInstanceOf(BadRequestException);
+      expect(client.createCommentAutomation).not.toHaveBeenCalled();
+    });
+
     it("creates the automation at Zernio and stores its id", async () => {
       const { svc, prisma, client } = build();
       await svc.enableCommentRule(WS, "rule-1");
@@ -204,6 +245,7 @@ describe("ZernioService — comment auto-reply rules", () => {
           accountId: ACCOUNT,
           keywords: ["كيوي"],
           dmMessage: "أهلاً! شو نوع محلك؟",
+          commentReply: "بعتنالك عالخاص 📩",
           repeatPolicy: { mode: "once" },
         }),
       );
@@ -268,7 +310,7 @@ describe("ZernioService — comment auto-reply rules", () => {
           matchMode: "contains",
           platformPostId: null,
           dmMessage: "hi?",
-          commentReply: null,
+          commentReply: "بعتنالك عالخاص 📩",
           replyOncePerPerson: true,
           dmDelaySeconds: 0,
           handoffToAgent: true,
@@ -298,7 +340,7 @@ describe("ZernioService — comment auto-reply rules", () => {
     matchMode: "contains",
     platformPostId: null,
     dmMessage: "hi?",
-    commentReply: null,
+    commentReply: "بعتنالك عالخاص 📩",
     replyOncePerPerson: true,
     dmDelaySeconds: 0,
     handoffToAgent: true,
@@ -363,6 +405,7 @@ describe("ZernioService — comment auto-reply rules", () => {
         accountId: ACCOUNT,
         keywords: ["kewy"],
         dmMessage: "new message?",
+        commentReply: "بعتنالك عالخاص 📩",
       });
       expect(client.updateCommentAutomation).toHaveBeenCalledWith("auto-1", { isActive: false });
       expect(client.createCommentAutomation).toHaveBeenCalled();

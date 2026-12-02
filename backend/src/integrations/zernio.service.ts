@@ -1071,6 +1071,9 @@ export class ZernioService {
     const keywords = input.keywords.map((k) => k.trim()).filter(Boolean);
     if (!keywords.length) throw new BadRequestException("At least one keyword is required");
     if (!input.dmMessage.trim()) throw new BadRequestException("The private message is required");
+    // Without a public reply the commenter gets the DM, but their comment looks
+    // ignored to everyone else reading the post.
+    if (!input.commentReply?.trim()) throw new BadRequestException("The public reply on the comment is required");
     const matchMode = input.matchMode ?? "contains";
     if (!["contains", "word", "exact"].includes(matchMode)) {
       throw new BadRequestException(`Unknown match mode "${matchMode}"`);
@@ -1137,6 +1140,8 @@ export class ZernioService {
       keywords = [];
     }
     if (!keywords.length) throw new BadRequestException("At least one keyword is required");
+    // A rule saved before the public reply was required must be edited first.
+    if (!rule.commentReply?.trim()) throw new BadRequestException("The public reply on the comment is required");
 
     const created = await this.client.createCommentAutomation({
       profileId,
@@ -1146,7 +1151,7 @@ export class ZernioService {
       matchMode: rule.matchMode as "contains" | "word" | "exact",
       dmMessage: rule.dmMessage,
       platformPostId: rule.platformPostId ?? undefined,
-      commentReply: rule.commentReply ?? undefined,
+      commentReply: rule.commentReply,
       dmDelaySeconds: rule.dmDelaySeconds || undefined,
       repeatPolicy: { mode: rule.replyOncePerPerson ? "once" : "every_comment" },
     });
