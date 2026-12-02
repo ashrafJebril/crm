@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelDto } from "@/lib/types";
 import {
+  commentReplyOrDefault,
   apiOriginFrom,
   publicOrigin,
   buildSnippet,
@@ -357,6 +358,20 @@ describe("disconnectConfirmBody (SP-19 m2)", () => {
   it("Telegram and web chat keep the stop-arriving text", () => {
     for (const c of [ch({ provider: "telegram", kind: "telegram" }), ch({ provider: "native", kind: "webchat" })]) {
       expect(disconnectConfirmBody(c, tx)).toMatch(/new messages stop arriving/);
+    }
+  });
+});
+
+describe("commentReplyOrDefault", () => {
+  const en = (e: string) => e;
+  const ar = (_e: string, a: string) => a;
+  it("keeps a saved public reply", () => {
+    expect(commentReplyOrDefault("  Check your DMs  ", en)).toBe("Check your DMs");
+  });
+  it("fills in the default when there is none, in the UI language", () => {
+    for (const v of [null, undefined, "", "   "]) {
+      expect(commentReplyOrDefault(v, en)).toBe("Sent you a message 📩");
+      expect(commentReplyOrDefault(v, ar)).toBe("بعتنالك عالخاص 📩");
     }
   });
 });
