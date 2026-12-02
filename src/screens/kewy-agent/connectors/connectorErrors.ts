@@ -22,6 +22,7 @@ export const CONNECTOR_ERROR_COPY: Record<string, [string, string]> = {
   ],
   "connectors.not_found": ["This connector no longer exists.", "هذا الموصل لم يعد موجودًا."],
   "connectors.custom_limit": ["You can add up to 10 custom connectors.", "يمكنك إضافة 10 موصلات مخصصة كحد أقصى."],
+  "connectors.odoo_exists": ["Odoo is already connected. Disconnect it first to connect a different Odoo.", "Odoo مربوط بالفعل. افصله أولًا لربط Odoo آخر."],
   "connectors.version_conflict": ["Someone else changed this connector", "عدّل شخص آخر هذا الموصل"],
   "connectors.disconnected": ["This connector is disconnected. Connect it again first.", "هذا الموصل مفصول. أعد ربطه أولًا."],
   "connectors.needs_reconnect": ["This connector needs reconnecting first.", "يحتاج هذا الموصل إلى إعادة الربط أولًا."],
@@ -47,6 +48,32 @@ const REASON_COPY: Record<string, [string, string]> = {
   dns_failed: ["The address could not be found.", "تعذّر العثور على العنوان."],
 };
 
+/** `connectors.check_failed` from the Odoo form: no MCP or header wording. */
+const ODOO_FALLBACK: [string, string] = ["We couldn't reach Odoo at this address.", "تعذّر الوصول إلى Odoo على هذا العنوان."];
+const ODOO_REASON_COPY: Record<string, [string, string]> = {
+  unauthorized: ["Odoo refused the database, login or API key.", "رفض Odoo قاعدة البيانات أو اسم الدخول أو مفتاح API."],
+  not_odoo: ["This address doesn't look like an Odoo server.", "لا يبدو أن هذا العنوان خادم Odoo."],
+  odoo_error: ["Odoo returned an error — check the database name.", "أعاد Odoo خطأً — تحقق من اسم قاعدة البيانات."],
+  invalid_credentials_input: [
+    "Check the database name, login and API key.",
+    "تحقق من اسم قاعدة البيانات واسم الدخول ومفتاح API.",
+  ],
+};
+/** Generic reasons that would talk about headers or names: not shown for Odoo. */
+const NOT_FOR_ODOO = new Set(["unauthorized", "invalid_headers", "invalid_name"]);
+
+function odooCheckFailed(reason: unknown, tx: Tx): string {
+  if (typeof reason === "string") {
+    const own = ODOO_REASON_COPY[reason];
+    if (own) return tx(own[0], own[1]);
+    const http = /^http_(\d{3})$/.exec(reason);
+    if (http) return tx(`Odoo answered with HTTP ${http[1]}.`, `أجاب Odoo برمز HTTP ${http[1]}.`);
+    const detail = NOT_FOR_ODOO.has(reason) ? undefined : REASON_COPY[reason];
+    if (detail) return `${tx(ODOO_FALLBACK[0], ODOO_FALLBACK[1])} ${tx(detail[0], detail[1])}`;
+  }
+  return tx(ODOO_FALLBACK[0], ODOO_FALLBACK[1]);
+}
+
 function body(e: unknown): Record<string, unknown> | null {
   return e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : null;
 }
@@ -56,8 +83,10 @@ export function connectorErrorKey(e: unknown): string | null {
   return typeof m === "string" && CONNECTOR_ERROR_COPY[m] ? m : null;
 }
 
-export function connectorErrorText(e: unknown, tx: Tx): string {
+/** `opts.provider` (e.g. "odoo") picks provider-specific copy for `check_failed`. */
+export function connectorErrorText(e: unknown, tx: Tx, opts: { provider?: string } = {}): string {
   const key = connectorErrorKey(e);
+  if (key === "connectors.check_failed" && opts.provider === "odoo") return odooCheckFailed(body(e)?.reason, tx);
   if (key) {
     const [en, ar] = CONNECTOR_ERROR_COPY[key]!;
     const reason = body(e)?.reason;

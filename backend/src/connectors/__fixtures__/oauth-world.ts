@@ -94,7 +94,12 @@ export function vendorFake(): VendorFake {
   return v;
 }
 
-export function oauthWorld(opts: { canConnect?: () => boolean } = {}) {
+/**
+ * Calendly and HubSpot are hidden from the gallery: `start` only reconnects a
+ * workspace that already has one. Unless `allowHiddenStart` is false, the
+ * world's `start` behaves as if each workspace already had one pending.
+ */
+export function oauthWorld(opts: { canConnect?: () => boolean; allowHiddenStart?: boolean } = {}) {
   const w = connectorsWorld();
   const vendor = vendorFake();
   const http = new ConnectorOAuthHttp();
@@ -112,6 +117,14 @@ export function oauthWorld(opts: { canConnect?: () => boolean } = {}) {
   const tokens = new ConnectorTokenService(w.prisma, http, attention, w.credentials);
   const jwt = new JwtService({});
   const oauth = new ConnectorOAuthService(w.prisma, jwt, perms, http, status, w.agent, w.recorder, w.upstream);
+  if (opts.allowHiddenStart !== false) {
+    // Answer the hidden-provider check as "already connected" without seeding rows.
+    const findFirst = w.prisma.connector.findFirst.bind(w.prisma.connector);
+    w.prisma.connector.findFirst = (args: any) =>
+      args?.where?.status?.not === "disconnected" && ["calendly", "hubspot"].includes(args?.where?.provider) && !args?.where?.id
+        ? Promise.resolve({ id: "kept" })
+        : findFirst(args);
+  }
   const service = new ConnectorsService(w.prisma, w.agent, w.credentials, w.upstream, w.skills as never, tokens, status);
   const rpc = new ConnectorProxyRpc(w.recorder, w.credentials, w.upstream, tokens, attention);
   const scheduler = new ConnectorRefreshScheduler(w.prisma, tokens);

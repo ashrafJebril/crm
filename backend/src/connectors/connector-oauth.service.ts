@@ -70,6 +70,11 @@ export class ConnectorOAuthService {
     const url = curatedUrl(entry);
     if (!url) throw connectorError("connectors.provider_unavailable");
     if (provider === "hubspot" && !hubspotClient()) throw connectorError("connectors.provider_unavailable");
+    // A provider hidden from the gallery is only reconnected, never newly connected.
+    if (entry.hiddenFromGallery) {
+      const kept = await this.prisma.connector.findFirst({ where: { workspaceId, provider, status: { not: "disconnected" } } });
+      if (!kept) throw connectorError("connectors.provider_unavailable");
+    }
     // Fails (400 encryption_unavailable) in production without TOKEN_ENC_KEY, before anything is stored.
     sealJson({ probe: true });
 

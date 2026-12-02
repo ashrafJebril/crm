@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { UPSTREAM_RESPONSE_MAX_BYTES } from "./connector-catalog";
 import type { UpstreamTool } from "./connector-tools";
+import type { OdooCredentials } from "./odoo/odoo-upstream";
 import { parseSseMessages, safeFetch, SafeFetchError, type SafeFetchDeps } from "./safe-fetch";
 
 /**
@@ -18,10 +19,14 @@ import { parseSseMessages, safeFetch, SafeFetchError, type SafeFetchDeps } from 
  */
 export interface UpstreamTarget {
   url: string;
-  /** Authorization and/or custom headers (never logged). */
+  /** Authorization and/or custom headers (never logged; nor is `odoo`). */
   headers: Record<string, string>;
   /** A curated URL from code/env (may be a loopback stub outside production). */
   trusted: boolean;
+  /** Set for in-process providers (e.g. "odoo"). */
+  provider?: string;
+  /** Odoo database, login, API key and uid (never logged). */
+  odoo?: OdooCredentials;
 }
 
 export interface UpstreamCallResult {
@@ -32,7 +37,7 @@ export interface UpstreamCallResult {
 }
 
 export interface ConnectorUpstream {
-  initialize(target: UpstreamTarget): Promise<{ serverName: string | null }>;
+  initialize(target: UpstreamTarget): Promise<{ serverName: string | null; accountLabel?: string | null; uid?: number }>;
   listTools(target: UpstreamTarget): Promise<UpstreamTool[]>;
   callTool(target: UpstreamTarget, name: string, args: Record<string, unknown>): Promise<UpstreamCallResult>;
 }

@@ -891,6 +891,7 @@ describe("system-role decision table", () => {
     const WRITE = [
       "GET /connectors/oauth/start",
       "POST /connectors/custom",
+      "POST /connectors/odoo",
       "PATCH /connectors/:id/tools",
       "POST /connectors/:id/rescan",
       "PUT /connectors/:id/agent",

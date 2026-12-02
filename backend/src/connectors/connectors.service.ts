@@ -23,12 +23,17 @@ import {
   type ToolAccess,
   type ToolPatchEntry,
 } from "./connector-tools";
-import { CONNECTOR_UPSTREAM, UpstreamAuthError, type ConnectorUpstream } from "./connector-upstream";
+import { CONNECTOR_UPSTREAM, UpstreamAuthError, UpstreamError, type ConnectorUpstream } from "./connector-upstream";
 import { ConnectorAgentService } from "./connector-agent.service";
 import { ConnectorCredentials, openJson, sealJson } from "./connector-credentials";
 import { ConnectorTokenService } from "./connector-token.service";
 import { ConnectorStatusService } from "./connector-status.service";
+import { normalizeOdooUrl } from "./odoo/odoo-client";
+import { ODOO_TOOLS } from "./odoo/odoo-tools";
 import { parseConnectorUrl, redactedUrl, SafeFetchError } from "./safe-fetch";
+
+/** OdooClient's short reason codes the connect form explains. */
+const ODOO_REASON = /^(not_odoo|odoo_error|http_\d{3})$/;
 
 export type ConnectorStatus = "pending" | "active" | "needs_reconnect" | "disconnected";
 
@@ -164,7 +169,7 @@ export class ConnectorsService {
       host = "";
     }
     const headers: { name: string; value: string }[] = [];
-    if (row.headersEnc) {
+    if (row.headersEnc && row.authKind !== "apikey") {
       for (const [name, value] of Object.entries(openJson<Record<string, string>>(row.headersEnc) ?? {})) {
         headers.push({ name, value: maskSecret(String(value)) });
       }
@@ -212,7 +217,7 @@ export class ConnectorsService {
       authKind: e.authKind,
       ...availability(e),
       connectors: summaries.filter((s) => s.provider === e.provider),
-    }));
+    })).filter((c, i) => !CONNECTOR_CATALOG[i].hiddenFromGallery || c.connectors.length > 0);
     return { cards, attention: summaries.filter((s) => s.status === "needs_reconnect") };
   }
 
@@ -351,6 +356,100 @@ export class ConnectorsService {
     return this.detailOf(await this.load(workspaceId, row.id));
   }
 
+  // ── Odoo ────────────────────────────────────────────────────────────
+
+  /** Connect (or reconnect) the workspace's one Odoo connector. */
+  async connectOdoo(
+    workspaceId: string,
+    actorId: string,
+    input: { url?: unknown; db?: unknown; login?: unknown; apiKey?: unknown },
+  ): Promise<ConnectorDetailDto> {
+    const rawUrl = typeof input.url === "string" ? input.url.trim() : "";
+    if (!rawUrl || rawUrl.length > 2048) throw connectorError("connectors.unsafe_url", { reason: "invalid_url" });
+    let url: string;
+    try {
+      url = normalizeOdooUrl(rawUrl);
+    } catch (e) {
+      if (e instanceof SafeFetchError) throw connectorError("connectors.unsafe_url", { reason: e.reason });
+      throw e;
+    }
+    const db = typeof input.db === "string" ? input.db.trim() : "";
+    const login = typeof input.login === "string" ? input.login.trim() : "";
+    const apiKey = typeof input.apiKey === "string" ? input.apiKey : "";
+    if (!db || db.length > 200 || !login || login.length > 200 || !apiKey || apiKey.length > 4096 || /[\r\n\0]/.test(apiKey)) {
+      throw connectorError("connectors.check_failed", { reason: "invalid_credentials_input" });
+    }
+
+    let uid: number | null = null;
+    let accountLabel: string | null = null;
+    try {
+      const res = await this.upstream.initialize({ url, headers: {}, trusted: true, provider: "odoo", odoo: { db, login, apiKey, uid: null } });
+      uid = typeof res.uid === "number" ? res.uid : null;
+      accountLabel = res.accountLabel ?? null;
+    } catch (e) {
+      if (e instanceof SafeFetchError && e.code === "unsafe_url") throw connectorError("connectors.unsafe_url", { reason: e.reason });
+      const reason =
+        e instanceof SafeFetchError
+          ? e.reason
+          : e instanceof UpstreamAuthError
+            ? "unauthorized"
+            : e instanceof UpstreamError && ODOO_REASON.test(e.reason)
+              ? e.reason
+              : "check_failed";
+      this.logger.warn(`odoo connector check failed for ${redactedUrl(url)}: ${reason}`);
+      throw connectorError("connectors.check_failed", { reason });
+    }
+    const now = this.now();
+    const headersEnc = sealJson({ db, login, apiKey, uid });
+    const row = (await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('connectors-odoo:' || ${workspaceId}))`;
+        const rows = (await tx.connector.findMany({ where: { workspaceId, provider: "odoo" }, orderBy: { createdAt: "desc" } })) as Row[];
+        const existing = rows.find((r) => r.status !== "disconnected") ?? rows[0];
+        if (existing?.status === "active") throw connectorError("connectors.odoo_exists");
+        if (existing) {
+          const tools = applyRescan(storedTools(existing.tools), [...ODOO_TOOLS], "odoo", now).tools;
+          return tx.connector.update({
+            where: { id: existing.id },
+            data: {
+              serverUrl: url,
+              headersEnc,
+              accountLabel,
+              status: "active",
+              statusReason: null,
+              connectedById: actorId,
+              connectedAt: now,
+              disconnectedAt: null,
+              tools: tools as unknown as Prisma.InputJsonValue,
+              toolsScannedAt: now,
+              version: { increment: 1 },
+            },
+          });
+        }
+        return tx.connector.create({
+          data: {
+            workspaceId,
+            provider: "odoo",
+            name: "Odoo",
+            authKind: "apikey",
+            status: "active",
+            serverUrl: url,
+            headersEnc,
+            accountLabel,
+            tools: initialTools([...ODOO_TOOLS], "odoo") as unknown as Prisma.InputJsonValue,
+            toolsScannedAt: now,
+            connectedById: actorId,
+            connectedAt: now,
+          },
+        });
+      },
+      { maxWait: 10_000, timeout: 15_000 },
+    )) as Row;
+    await this.provisionQuietly(row);
+    await this.notifySkills(workspaceId, "odoo");
+    return this.detailOf(await this.load(workspaceId, row.id));
+  }
+
   private customCount(db: { connector: Pick<PrismaService["connector"], "count"> }, workspaceId: string): Promise<number> {
     return db.connector.count({ where: { workspaceId, provider: "custom", status: { not: "disconnected" } } });
   }
@@ -421,7 +520,10 @@ export class ConnectorsService {
     try {
       upstreamTools = await this.upstream.listTools(target);
     } catch (e) {
-      if (e instanceof UpstreamAuthError) throw connectorError("connectors.needs_reconnect");
+      if (e instanceof UpstreamAuthError) {
+        if (row.authKind === "apikey") await this.setStatus(row, "needs_reconnect", "upstream_unauthorized", ["active"]);
+        throw connectorError("connectors.needs_reconnect");
+      }
       const reason = e instanceof SafeFetchError ? e.reason : "check_failed";
       throw connectorError("connectors.check_failed", { reason });
     }

@@ -4,15 +4,13 @@ import type { Tx } from "@/lib/tx";
 // ── catalog ────────────────────────────────────────────────────────────
 
 /** Mirrors backend/src/connectors/connector-catalog.ts (a test pins equality). */
-export const CONNECTOR_PROVIDER_KEYS = ["calendly", "hubspot", "pipedrive", "salla", "foodics", "custom"] as const;
+export const CONNECTOR_PROVIDER_KEYS = ["calendly", "hubspot", "odoo", "custom"] as const;
 
 /** A two-letter mark and a hue per provider (no third-party logos bundled). */
 export const PROVIDER_MARK: Record<string, { mark: string; hue: number }> = {
   calendly: { mark: "Ca", hue: 220 },
   hubspot: { mark: "Hs", hue: 25 },
-  pipedrive: { mark: "Pd", hue: 140 },
-  salla: { mark: "Sa", hue: 170 },
-  foodics: { mark: "Fo", hue: 280 },
+  odoo: { mark: "Od", hue: 300 },
   custom: { mark: "{}", hue: 260 },
 };
 
@@ -296,3 +294,47 @@ export function allowAuthorizeUrl(raw: string, dev: boolean): boolean {
 
 /** Latin digits in both languages. */
 export const num = (n: number) => new Intl.NumberFormat("en-US").format(n);
+
+// ── Odoo connect form ──────────────────────────────────────────────────
+
+export type OdooField = "url" | "db" | "login" | "apiKey";
+
+/** The Odoo address with `https://` added when it has no scheme (`yourcompany.odoo.com`). */
+export function withOdooScheme(raw: string): string {
+  const v = raw.trim();
+  if (!v) return "";
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`;
+}
+
+/** Odoo is connected through POST /connectors/odoo (connectors.manage); OAuth providers need connectors.create. */
+export function canConnectProvider(provider: string, can: Can): boolean {
+  return can(provider === "odoo" ? "connectors.manage" : "connectors.create");
+}
+
+/**
+ * Early feedback for the Odoo form; the backend stays the authority. https
+ * only, plus http loopback in dev (matching the backend's non-production
+ * exception).
+ */
+export function odooFormErrors(
+  v: { url: string; db: string; login: string; apiKey: string },
+  tx: Tx,
+  opts: { dev: boolean },
+): Partial<Record<OdooField, string>> {
+  const out: Partial<Record<OdooField, string>> = {};
+  let u: URL | null = null;
+  try {
+    u = new URL(withOdooScheme(v.url));
+  } catch {
+    u = null;
+  }
+  const okUrl = !!u && (u.protocol === "https:" || (opts.dev && u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1")));
+  if (!okUrl) out.url = tx("Enter your Odoo's https address.", "أدخل عنوان Odoo الخاص بك الذي يبدأ بـ https.");
+  else if (u && (u.username || u.password)) out.url = tx("Remove the user name and password from the address.", "احذف اسم المستخدم وكلمة المرور من العنوان.");
+  const db = v.db.trim();
+  if (!db || db.length > 200) out.db = tx("Enter the database name (up to 200 characters).", "أدخل اسم قاعدة البيانات (حتى 200 حرف).");
+  const login = v.login.trim();
+  if (!login || login.length > 200) out.login = tx("Enter your Odoo login (up to 200 characters).", "أدخل اسم دخولك في Odoo (حتى 200 حرف).");
+  if (!v.apiKey || v.apiKey.length > 4096) out.apiKey = tx("Enter your API key.", "أدخل مفتاح API.");
+  return out;
+}

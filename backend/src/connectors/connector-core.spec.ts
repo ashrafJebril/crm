@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Readable } from "node:stream";
-import { availability, catalogEntry, CONNECTOR_CATALOG, CONNECTOR_PROVIDERS, curatedUrl } from "./connector-catalog";
+import { availability, catalogEntry, CONNECTOR_CATALOG, CONNECTOR_PROVIDERS, curatedUrl, ODOO_TOOL_NAMES } from "./connector-catalog";
 import { CONNECTOR_ERROR_KEYS, connectorError, connectorErrorStatus } from "./connector-errors";
 import { applyPatch, initialTools, isExposed, kindOf, ToolPatchError } from "./connector-tools";
 import { validateArgs } from "./connector-args";
@@ -12,10 +12,16 @@ import { makeFakePrisma } from "../channels/test-prisma";
 import type { SafeFetchDeps, SafeRequest } from "./safe-fetch";
 
 describe("connector catalog", () => {
-  it("lists Calendly, HubSpot and custom; Pipedrive, Salla and Foodics are coming soon", () => {
-    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "pipedrive", "salla", "foodics", "custom"]);
+  it("keeps Calendly and HubSpot (hidden from the gallery) and offers Odoo and custom", () => {
+    expect(CONNECTOR_CATALOG.map((e) => e.provider)).toEqual(["calendly", "hubspot", "odoo", "custom"]);
+    expect(CONNECTOR_CATALOG.filter((e) => !e.hiddenFromGallery).map((e) => e.provider)).toEqual(["odoo", "custom"]);
+    const odoo = catalogEntry("odoo")!;
+    expect(odoo.name).toEqual({ en: "Odoo", ar: "أودو" });
+    expect(odoo.authKind).toBe("apikey");
+    expect(availability(odoo, {} as never)).toEqual({ available: true, unavailableReason: null });
+    for (const t of ODOO_TOOL_NAMES) expect(odoo.kindOverrides?.[t]).toBe("read");
+    expect([...(odoo.defaultOn ?? [])]).toEqual([...ODOO_TOOL_NAMES]);
     for (const p of CONNECTOR_PROVIDERS) expect(catalogEntry(p)).not.toBeNull();
-    for (const p of ["pipedrive", "salla", "foodics"]) expect(availability(catalogEntry(p)!)).toEqual({ available: false, unavailableReason: "coming_soon" });
     expect(availability(catalogEntry("hubspot")!, {} as never)).toEqual({ available: false, unavailableReason: "not_configured" });
     expect(availability(catalogEntry("hubspot")!, { HUBSPOT_MCP_CLIENT_ID: "a", HUBSPOT_MCP_CLIENT_SECRET: "b" } as never)).toEqual({ available: true, unavailableReason: null });
     expect(curatedUrl(catalogEntry("calendly")!, {} as never)).toBe("https://mcp.calendly.com");

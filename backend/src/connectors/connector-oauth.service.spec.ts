@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { Logger } from "@nestjs/common";
 import { connect, oauthWorld, startConnect } from "./__fixtures__/oauth-world";
-import { WS2 } from "./__fixtures__/connectors-world";
+import { WS2, seedConnector } from "./__fixtures__/connectors-world";
 import { connectorStateSecret, CONNECTOR_STATE_AUDIENCE, newNonce, signConnectorState } from "./connector-oauth-state";
 import { ConnectorOAuthService, pkcePair } from "./connector-oauth.service";
 import { callbackPage } from "./oauth-callback-page";
@@ -122,7 +122,20 @@ describe("connector oauth", () => {
       if (env.secret === undefined) delete process.env.HUBSPOT_MCP_CLIENT_SECRET;
     }
     // Coming-soon and custom providers are not OAuth.
-    for (const p of ["pipedrive", "custom", "nope"]) expect(await fail(w.oauth.start("ws1", "u_owner", p))).toMatchObject({ message: "connectors.provider_unavailable" });
+    for (const p of ["custom", "nope"]) expect(await fail(w.oauth.start("ws1", "u_owner", p))).toMatchObject({ message: "connectors.provider_unavailable" });
+  });
+
+  it("a hidden provider starts only for a workspace that already has it", async () => {
+    const w = oauthWorld({ allowHiddenStart: false });
+    expect(await fail(w.oauth.start("ws1", "u_owner", "calendly"))).toMatchObject({ status: 400, message: "connectors.provider_unavailable" });
+    expect(w.db.connector).toHaveLength(0);
+    expect(w.vendor.requests).toHaveLength(0);
+    // A disconnected one does not count.
+    seedConnector(w, { workspaceId: "ws1", provider: "calendly", name: "Calendly", authKind: "oauth", status: "disconnected", serverUrl: "https://mcp.calendly.com" });
+    expect(await fail(w.oauth.start("ws1", "u_owner", "calendly"))).toMatchObject({ status: 400, message: "connectors.provider_unavailable" });
+    // A needs_reconnect one does (reconnect).
+    seedConnector(w, { workspaceId: "ws1", provider: "calendly", name: "Calendly", authKind: "oauth", status: "needs_reconnect", serverUrl: "https://mcp.calendly.com" });
+    expect((await startConnect(w)).url.searchParams.get("state")).toBeTruthy();
   });
 
   it("encryption is required in production", async () => {
