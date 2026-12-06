@@ -214,6 +214,38 @@ describe("ZernioService — comment auto-reply rules", () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it("accepts no keywords when the rule answers any comment", async () => {
+      const { svc } = build({ rule: null });
+      const saved = await svc.saveCommentRule(WS, {
+        accountId: ACCOUNT,
+        keywords: [],
+        matchMode: "any",
+        dmMessage: "hi?",
+        commentReply: "بعتنالك عالخاص 📩",
+      });
+      expect(saved.matchMode).toBe("any");
+    });
+
+    it("still requires the public reply when the rule answers any comment", async () => {
+      const { svc } = build({ rule: null });
+      await expect(
+        svc.saveCommentRule(WS, { accountId: ACCOUNT, keywords: [], matchMode: "any", dmMessage: "hi?" }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it("rejects an unknown match mode", async () => {
+      const { svc } = build({ rule: null });
+      await expect(
+        svc.saveCommentRule(WS, {
+          accountId: ACCOUNT,
+          keywords: ["x"],
+          matchMode: "regex",
+          dmMessage: "hi?",
+          commentReply: "بعتنالك عالخاص 📩",
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
     it("rejects a rule with no public reply on the comment", async () => {
       // Without it the commenter gets the DM but their comment looks ignored
       // to everyone else reading the post.
@@ -286,6 +318,35 @@ describe("ZernioService — comment auto-reply rules", () => {
           commentReply: "بعتنالك عالخاص",
           dmDelaySeconds: 8,
         }),
+      );
+    });
+
+    it("sends an empty keyword list for an any-comment rule, ignoring stored keywords", async () => {
+      // Zernio: "empty = any comment triggers". The stored keywords are kept
+      // only so switching back to a keyword mode restores them.
+      const { svc, client } = build({
+        rule: {
+          id: "rule-1",
+          workspaceId: WS,
+          platform: "instagram",
+          accountId: ACCOUNT,
+          automationId: null,
+          keywords: JSON.stringify(["كيوي"]),
+          matchMode: "any",
+          platformPostId: null,
+          dmMessage: "hi?",
+          commentReply: "بعتنالك عالخاص 📩",
+          replyOncePerPerson: true,
+          dmDelaySeconds: 0,
+          handoffToAgent: true,
+          enabled: false,
+          enabledAt: null,
+          disabledAt: null,
+        },
+      });
+      await svc.enableCommentRule(WS, "rule-1");
+      expect(client.createCommentAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({ keywords: [], matchMode: "contains" }),
       );
     });
 

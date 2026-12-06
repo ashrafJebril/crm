@@ -78,7 +78,8 @@ class CommentRuleDto {
   @IsString() accountId!: string;
   @IsArray() @IsString({ each: true }) keywords!: string[];
   @IsString() dmMessage!: string;
-  @IsOptional() @IsIn(["contains", "word", "exact"]) matchMode?: "contains" | "word" | "exact";
+  // "any": every comment triggers, keywords ignored.
+  @IsOptional() @IsIn(["contains", "word", "exact", "any"]) matchMode?: "contains" | "word" | "exact" | "any";
   @IsOptional() @IsString() platformPostId?: string | null;
   @IsOptional() @IsString() commentReply?: string | null;
   @IsOptional() @IsBoolean() replyOncePerPerson?: boolean;
