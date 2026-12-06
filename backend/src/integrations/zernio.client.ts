@@ -774,6 +774,8 @@ export class ZernioClient {
    *    pre-existing comments on a post are never picked up;
    *  - omitting `platformPostId` makes it account-wide, which watches the 5
    *    newest posts rather than everything.
+   * An empty `keywords` list means every comment triggers it (documented:
+   * "empty = any comment triggers").
    */
   async createCommentAutomation(body: {
     profileId: string;

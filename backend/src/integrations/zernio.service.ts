@@ -957,6 +957,9 @@ export class ZernioService {
   // private reply at all.
   private static readonly PRIVATE_REPLY_PLATFORMS = new Set(["instagram", "facebook"]);
 
+  /** Zernio's three keyword modes, plus our own "any": every comment, no keywords. */
+  private static readonly COMMENT_MATCH_MODES = new Set(["contains", "word", "exact", "any"]);
+
   /** Shape the card reads: our stored config plus Zernio's live truth. */
   private async decorateRule(rule: {
     id: string;
@@ -1068,13 +1071,17 @@ export class ZernioService {
         `${own.platform} has no private reply to a comment — only Instagram and Facebook do`,
       );
     }
-    const keywords = input.keywords.map((k) => k.trim()).filter(Boolean);
-    if (!keywords.length) throw new BadRequestException("At least one keyword is required");
-    if (!input.dmMessage.trim()) throw new BadRequestException("The private message is required");
     const matchMode = input.matchMode ?? "contains";
-    if (!["contains", "word", "exact"].includes(matchMode)) {
+    if (!ZernioService.COMMENT_MATCH_MODES.has(matchMode)) {
       throw new BadRequestException(`Unknown match mode "${matchMode}"`);
     }
+    // "any" answers every comment, so it needs no keyword. The list is still
+    // stored, so switching back to a keyword mode does not lose it.
+    const keywords = input.keywords.map((k) => k.trim()).filter(Boolean);
+    if (matchMode !== "any" && !keywords.length) {
+      throw new BadRequestException("At least one keyword is required");
+    }
+    if (!input.dmMessage.trim()) throw new BadRequestException("The private message is required");
 
     const data = {
       platform: own.platform,
@@ -1136,14 +1143,19 @@ export class ZernioService {
     } catch {
       keywords = [];
     }
-    if (!keywords.length) throw new BadRequestException("At least one keyword is required");
+    const anyComment = rule.matchMode === "any";
+    if (!anyComment && !keywords.length) {
+      throw new BadRequestException("At least one keyword is required");
+    }
 
     const created = await this.client.createCommentAutomation({
       profileId,
       accountId: rule.accountId,
       name: `aram:${rule.id}`,
-      keywords,
-      matchMode: rule.matchMode as "contains" | "word" | "exact",
+      // Zernio has no "any" match mode: an empty keyword list is how it is
+      // told to answer every comment.
+      keywords: anyComment ? [] : keywords,
+      matchMode: anyComment ? "contains" : (rule.matchMode as "contains" | "word" | "exact"),
       dmMessage: rule.dmMessage,
       platformPostId: rule.platformPostId ?? undefined,
       commentReply: rule.commentReply ?? undefined,

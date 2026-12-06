@@ -108,7 +108,9 @@ export function CommentAutoReplyForm({
       form.replyOncePerPerson !== rule.replyOncePerPerson ||
       form.dmDelaySeconds !== rule.dmDelaySeconds ||
       form.handoffToAgent !== rule.handoffToAgent);
-  const canSave = form.keywords.length > 0 && form.dmMessage.trim().length > 0;
+  // "any" answers every comment, so it is the one mode that needs no keyword.
+  const anyComment = form.matchMode === "any";
+  const canSave = (anyComment || form.keywords.length > 0) && form.dmMessage.trim().length > 0;
   const enabled = rule?.enabled ?? false;
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
@@ -183,8 +185,8 @@ export function CommentAutoReplyForm({
           </div>
           <div className="muted" style={{ fontSize: 11.5, marginBlockStart: 2 }}>
             {tx(
-              "Answer a keyword comment with a private DM, so the lead lands in your inbox.",
-              "رد على التعليق الذي يحتوي كلمة مفتاحية برسالة خاصة، ليصل العميل إلى صندوق رسائلك.",
+              "Answer comments with a private DM, so the lead lands in your inbox.",
+              "رد على التعليقات برسالة خاصة، ليصل العميل إلى صندوق رسائلك.",
             )}
           </div>
         </div>
@@ -251,10 +253,16 @@ export function CommentAutoReplyForm({
 
       {enabled && (
         <Notice tone="ok">
-          {tx(
-            "Running. New comments containing your keywords get a private DM.",
-            "يعمل الآن. التعليقات الجديدة التي تحتوي كلماتك المفتاحية تتلقى رسالة خاصة.",
-          )}
+          {/* Describes the rule that is RUNNING, not unsaved edits in the form. */}
+          {rule?.matchMode === "any"
+            ? tx(
+                "Running. Every new comment gets a private DM.",
+                "يعمل الآن. كل تعليق جديد تصله رسالة خاصة.",
+              )
+            : tx(
+                "Running. New comments containing your keywords get a private DM.",
+                "يعمل الآن. التعليقات الجديدة التي تحتوي كلماتك المفتاحية تتلقى رسالة خاصة.",
+              )}
         </Notice>
       )}
       {rule && !enabled && rule.disabledAt && (
@@ -266,55 +274,7 @@ export function CommentAutoReplyForm({
         </Notice>
       )}
 
-      <label style={{ display: "grid", gap: 6 }}>
-        <span style={fieldLabel}>{tx("Trigger keywords", "الكلمات المفتاحية")}</span>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {form.keywords.map((k) => (
-            <span
-              key={k}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                background: "var(--accent-soft)",
-                border: "1px solid var(--accent-ring)",
-                color: "var(--accent)",
-                borderRadius: 999,
-                padding: "2px 9px",
-                fontSize: 12,
-              }}
-            >
-              <span dir="auto">{k}</span>
-              {canEdit && (
-                <button
-                  type="button"
-                  aria-label={tx(`Remove ${k}`, `حذف ${k}`)}
-                  onClick={() => setForm((f) => ({ ...f, keywords: f.keywords.filter((x) => x !== k) }))}
-                  style={{ background: "none", border: "none", color: "var(--ink-3)", cursor: "pointer", padding: 0, fontSize: 11 }}
-                >
-                  ✕
-                </button>
-              )}
-            </span>
-          ))}
-          <input
-            dir="auto"
-            disabled={!canEdit}
-            value={keywordDraft}
-            onChange={(e) => setKeywordDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                addKeyword();
-              }
-            }}
-            onBlur={addKeyword}
-            placeholder={tx("Type a word and press Enter…", "اكتب كلمة واضغط Enter…")}
-            style={{ ...fieldInput, flex: 1, minWidth: 160 }}
-          />
-        </div>
-      </label>
-
+      {/* Match comes first: "Any comment" makes the keyword field irrelevant. */}
       <label style={{ display: "grid", gap: 6 }}>
         <span style={fieldLabel}>{tx("Match", "المطابقة")}</span>
         <select
@@ -323,11 +283,71 @@ export function CommentAutoReplyForm({
           onChange={(e) => setForm((f) => ({ ...f, matchMode: e.target.value }))}
           style={fieldInput}
         >
+          <option value="any">{tx("Any comment (no keywords)", "أي تعليق (بدون كلمات مفتاحية)")}</option>
           <option value="contains">{tx("Comment contains the word", "التعليق يحتوي الكلمة")}</option>
           <option value="word">{tx("Whole word only", "الكلمة كاملة فقط")}</option>
           <option value="exact">{tx("Comment is exactly the word", "التعليق هو الكلمة تماماً")}</option>
         </select>
+        {anyComment && (
+          <span style={{ fontSize: 11, color: "var(--warn)" }}>
+            {tx(
+              "Everyone who comments gets the DM and the public reply — including emoji-only comments and people tagging a friend.",
+              "كل من يعلّق تصله الرسالة الخاصة والرد العلني — حتى تعليقات الإيموجي فقط ومن يعمل منشن لصديق.",
+            )}
+          </span>
+        )}
       </label>
+
+      {!anyComment && (
+        <label style={{ display: "grid", gap: 6 }}>
+          <span style={fieldLabel}>{tx("Trigger keywords", "الكلمات المفتاحية")}</span>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {form.keywords.map((k) => (
+              <span
+                key={k}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  background: "var(--accent-soft)",
+                  border: "1px solid var(--accent-ring)",
+                  color: "var(--accent)",
+                  borderRadius: 999,
+                  padding: "2px 9px",
+                  fontSize: 12,
+                }}
+              >
+                <span dir="auto">{k}</span>
+                {canEdit && (
+                  <button
+                    type="button"
+                    aria-label={tx(`Remove ${k}`, `حذف ${k}`)}
+                    onClick={() => setForm((f) => ({ ...f, keywords: f.keywords.filter((x) => x !== k) }))}
+                    style={{ background: "none", border: "none", color: "var(--ink-3)", cursor: "pointer", padding: 0, fontSize: 11 }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </span>
+            ))}
+            <input
+              dir="auto"
+              disabled={!canEdit}
+              value={keywordDraft}
+              onChange={(e) => setKeywordDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addKeyword();
+                }
+              }}
+              onBlur={addKeyword}
+              placeholder={tx("Type a word and press Enter…", "اكتب كلمة واضغط Enter…")}
+              style={{ ...fieldInput, flex: 1, minWidth: 160 }}
+            />
+          </div>
+        </label>
+      )}
 
       <label style={{ display: "grid", gap: 6 }}>
         <span style={fieldLabel}>{tx("Private message", "الرسالة الخاصة")}</span>
@@ -428,7 +448,8 @@ export function CommentAutoReplyForm({
       {confirmOn && rule && (
         <ConfirmSwitchOn
           tx={tx}
-          keywords={form.keywords}
+          // Enabling arms the SAVED rule, so describe that, not unsaved edits.
+          keywords={rule.matchMode === "any" ? null : rule.keywords}
           name={channel.displayName}
           onCancel={() => setConfirmOn(false)}
           onConfirm={confirmEnable}
@@ -502,7 +523,8 @@ function ConfirmSwitchOn({
   onConfirm,
 }: {
   tx: Tx;
-  keywords: string[];
+  /** null = the rule answers any comment. */
+  keywords: string[] | null;
   name: string;
   onCancel: () => void;
   onConfirm: () => void;
@@ -537,10 +559,15 @@ function ConfirmSwitchOn({
           {tx("Switch on comment auto-reply?", "تفعيل الرد التلقائي على التعليقات؟")}
         </div>
         <div className="muted" style={{ fontSize: 13, marginBlockEnd: 8 }} dir="auto">
-          {tx(
-            `From now on, every new comment on ${name} containing ${keywords.join(", ")} gets a private DM.`,
-            `من الآن، كل تعليق جديد على ${name} يحتوي ${keywords.join("، ")} ستصله رسالة خاصة.`,
-          )}
+          {keywords === null
+            ? tx(
+                `From now on, every new comment on ${name} gets a private DM, whatever it says.`,
+                `من الآن، كل تعليق جديد على ${name} ستصله رسالة خاصة، مهما كان محتواه.`,
+              )
+            : tx(
+                `From now on, every new comment on ${name} containing ${keywords.join(", ")} gets a private DM.`,
+                `من الآن، كل تعليق جديد على ${name} يحتوي ${keywords.join("، ")} ستصله رسالة خاصة.`,
+              )}
         </div>
         <div style={{ fontSize: 13, marginBlockEnd: 16, color: "var(--warn)" }}>
           {tx(
