@@ -3,6 +3,7 @@ import { decryptSecret, encryptSecret, isTokenEncryptionEnabled } from "../commo
 import { catalogEntry, curatedUrl } from "./connector-catalog";
 import { connectorError } from "./connector-errors";
 import type { UpstreamTarget } from "./connector-upstream";
+import type { OdooCredentials } from "./odoo/odoo-upstream";
 
 export interface StoredToken {
   access_token: string;
@@ -44,6 +45,11 @@ export function trustedServer(conn: { provider: string; serverUrl: string }): bo
 export class ConnectorCredentials {
   async target(conn: Row): Promise<UpstreamTarget | null> {
     const headers: Record<string, string> = {};
+    if (conn.authKind === "apikey") {
+      const odoo = openJson<OdooCredentials>(conn.headersEnc);
+      if (!odoo) return null;
+      return { url: conn.serverUrl, headers, trusted: true, provider: "odoo", odoo };
+    }
     if (conn.authKind === "oauth") {
       const tok = openJson<StoredToken>(conn.tokenEnc);
       if (!tok?.access_token) return null;

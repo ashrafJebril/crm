@@ -57,6 +57,11 @@ export class ConnectorsController {
     return this.connectors.createCustom(ws, userId, body ?? {});
   }
 
+  @Post("odoo")
+  connectOdoo(@CurrentWorkspace() ws: string, @CurrentUserId() userId: string, @Body() body: Record<string, unknown>) {
+    return this.connectors.connectOdoo(ws, userId, body ?? {});
+  }
+
   @Get(":id")
   detail(@CurrentWorkspace() ws: string, @Param("id") id: string) {
     return this.connectors.detail(ws, id);

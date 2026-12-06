@@ -18,6 +18,7 @@ import {
   switchState,
   writeWarning,
   type Can,
+  canConnectProvider,
 } from "./connectorModel";
 import { connectorErrorKey, connectorErrorText } from "./connectorErrors";
 
@@ -147,7 +148,7 @@ export function ConnectorDetail({
                 `يحتاج ${d.name} إلى إعادة الربط. أدواته مخفية عن الوكيل حتى ذلك الحين، ومفاتيحك محفوظة.`,
               )}
             </span>
-            {can("connectors.create") && !isCustom && (
+            {canConnectProvider(d.provider, can) && !isCustom && (
               <button type="button" className="btn sm primary" onClick={() => onReconnect(d.provider)}>
                 {tx("Reconnect", "إعادة الربط")}
               </button>

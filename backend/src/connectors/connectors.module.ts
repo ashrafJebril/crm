@@ -16,6 +16,8 @@ import { ConnectorProxyController } from "./connector-proxy.controller";
 import { ConnectorProxyGuard } from "./connector-proxy.guard";
 import { ConnectorProxyRpc } from "./connector-proxy.rpc";
 import { CONNECTOR_UPSTREAM, HttpConnectorUpstream } from "./connector-upstream";
+import { OdooUpstream } from "./odoo/odoo-upstream";
+import { RoutingUpstream } from "./routing-upstream";
 import { ConnectorsController } from "./connectors.controller";
 import { ConnectorsService } from "./connectors.service";
 
@@ -35,7 +37,10 @@ import { ConnectorsService } from "./connectors.service";
     ConnectorCallPruneScheduler,
     ConnectorProxyGuard,
     ConnectorProxyRpc,
-    { provide: CONNECTOR_UPSTREAM, useClass: HttpConnectorUpstream },
+    HttpConnectorUpstream,
+    OdooUpstream,
+    RoutingUpstream,
+    { provide: CONNECTOR_UPSTREAM, useExisting: RoutingUpstream },
     // Task 2: OAuth, tokens, needs-attention.
     ConnectorStatusService,
     ConnectorAttentionService,

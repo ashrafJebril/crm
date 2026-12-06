@@ -25,6 +25,9 @@ import {
   isExposed,
   oauthReasonText,
   oauthResultFromHash,
+  odooFormErrors,
+  withOdooScheme,
+  canConnectProvider,
   rescanNotice,
   switchReasonText,
   switchState,
@@ -205,5 +208,100 @@ describe("errors and catalog", () => {
   it("catalog keys equal the backend keys", () => {
     const providers = [...read("connector-catalog.ts").matchAll(/^\s+provider: "([a-z]+)",$/gm)].map((m) => m[1]);
     expect([...CONNECTOR_PROVIDER_KEYS]).toEqual(providers);
+  });
+});
+
+describe("odooFormErrors", () => {
+  const ok = { url: "https://acme.odoo.com", db: "acme", login: "a@b.co", apiKey: "k" };
+  it("flags every empty field", () => {
+    const e = odooFormErrors({ url: "", db: " ", login: "", apiKey: "" }, en, { dev: false });
+    expect(Object.keys(e).sort()).toEqual(["apiKey", "db", "login", "url"]);
+  });
+  it("rejects non-https urls in production", () => {
+    expect(odooFormErrors({ ...ok, url: "http://x.com" }, en, { dev: false }).url).toBeTruthy();
+    expect(odooFormErrors({ ...ok, url: "http://localhost:8069" }, en, { dev: false }).url).toBeTruthy();
+    expect(odooFormErrors({ ...ok, url: "not a url" }, en, { dev: false }).url).toBeTruthy();
+  });
+  it("accepts loopback http only in dev", () => {
+    expect(odooFormErrors({ ...ok, url: "http://localhost:8069" }, en, { dev: true })).toEqual({});
+    expect(odooFormErrors({ ...ok, url: "http://127.0.0.1" }, en, { dev: true })).toEqual({});
+    expect(odooFormErrors({ ...ok, url: "http://x.com" }, en, { dev: true }).url).toBeTruthy();
+  });
+  it("accepts a valid set and enforces length limits", () => {
+    expect(odooFormErrors(ok, en, { dev: false })).toEqual({});
+    expect(odooFormErrors({ ...ok, db: "d".repeat(201) }, en, { dev: false }).db).toBeTruthy();
+    expect(odooFormErrors({ ...ok, login: "l".repeat(201) }, en, { dev: false }).login).toBeTruthy();
+    expect(odooFormErrors({ ...ok, apiKey: "k".repeat(4097) }, en, { dev: false }).apiKey).toBeTruthy();
+    expect(odooFormErrors({ ...ok, apiKey: "k".repeat(4096) }, en, { dev: false })).toEqual({});
+  });
+  it("has Arabic copy", () => {
+    const e = odooFormErrors({ url: "", db: "", login: "", apiKey: "" }, ar, { dev: false });
+    for (const v of Object.values(e)) expect(v).toMatch(ARABIC);
+  });
+  it("accepts an address without a scheme (https is added)", () => {
+    expect(odooFormErrors({ ...ok, url: "yourcompany.odoo.com" }, en, { dev: false })).toEqual({});
+  });
+  it("rejects a user name or password in the address", () => {
+    const e = odooFormErrors({ ...ok, url: "https://me:pw@acme.odoo.com" }, en, { dev: false });
+    expect(e.url).toMatch(/user name and password/);
+    expect(odooFormErrors({ ...ok, url: "https://me@acme.odoo.com" }, ar, { dev: false }).url).toMatch(ARABIC);
+  });
+});
+
+describe("withOdooScheme", () => {
+  it("adds https:// only when the address has no scheme", () => {
+    expect(withOdooScheme("yourcompany.odoo.com")).toBe("https://yourcompany.odoo.com");
+    expect(withOdooScheme("  acme.odoo.com/web  ")).toBe("https://acme.odoo.com/web");
+    expect(withOdooScheme("localhost:8069")).toBe("https://localhost:8069");
+    expect(withOdooScheme("https://acme.odoo.com")).toBe("https://acme.odoo.com");
+    expect(withOdooScheme("http://localhost:8069")).toBe("http://localhost:8069");
+    expect(withOdooScheme("HTTPS://A.com")).toBe("HTTPS://A.com");
+    expect(withOdooScheme("   ")).toBe("");
+  });
+});
+
+describe("connect permission", () => {
+  it("Odoo needs connectors.manage; the others connectors.create", () => {
+    const only = (p: string) => (k: string) => k === p;
+    expect(canConnectProvider("odoo", only("connectors.create"))).toBe(false);
+    expect(canConnectProvider("odoo", only("connectors.manage"))).toBe(true);
+    expect(canConnectProvider("calendly", only("connectors.create"))).toBe(true);
+    expect(canConnectProvider("calendly", only("connectors.manage"))).toBe(false);
+  });
+  it("every Connect/Reconnect entry goes through canConnectProvider", () => {
+    const src = (f: string) => readFileSync(resolve(__dirname, f), "utf8");
+    const tab = src("ConnectorsTab.tsx");
+    const detail = src("ConnectorDetail.tsx");
+    expect(tab).not.toMatch(/can\("connectors\.create"\)/);
+    expect(detail).not.toMatch(/can\("connectors\.create"\)/);
+    expect(tab.match(/canConnectProvider\(/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(detail).toMatch(/canConnectProvider\(/);
+  });
+});
+
+describe("Odoo error copy", () => {
+  const err = (reason?: string) => new ApiError("connectors.check_failed", 400, undefined, { message: "connectors.check_failed", ...(reason ? { reason } : {}) });
+  const odoo = { provider: "odoo" };
+  it("never mentions MCP servers or headers", () => {
+    for (const r of [undefined, "check_failed", "unauthorized", "invalid_headers", "timeout", "not_odoo", "odoo_error", "http_502", "invalid_credentials_input"]) {
+      const t = connectorErrorText(err(r), en, odoo);
+      expect({ r, t, bad: /MCP|header/i.test(t) }).toMatchObject({ r, bad: false });
+      expect(connectorErrorText(err(r), ar, odoo)).toMatch(ARABIC);
+    }
+  });
+  it("explains each Odoo reason", () => {
+    expect(connectorErrorText(err("unauthorized"), en, odoo)).toBe("Odoo refused the database, login or API key.");
+    expect(connectorErrorText(err("not_odoo"), en, odoo)).toBe("This address doesn't look like an Odoo server.");
+    expect(connectorErrorText(err("odoo_error"), en, odoo)).toBe("Odoo returned an error — check the database name.");
+    expect(connectorErrorText(err("http_502"), en, odoo)).toBe("Odoo answered with HTTP 502.");
+    expect(connectorErrorText(err("http_502"), ar, odoo)).toContain("502");
+    expect(connectorErrorText(err("invalid_credentials_input"), en, odoo)).toMatch(/database|login|API key/);
+    expect(connectorErrorText(err(), en, odoo)).toBe("We couldn't reach Odoo at this address.");
+    expect(connectorErrorText(err("check_failed"), en, odoo)).toBe("We couldn't reach Odoo at this address.");
+    expect(connectorErrorText(err("timeout"), en, odoo)).toBe("We couldn't reach Odoo at this address. The server took too long to answer.");
+  });
+  it("other providers keep the MCP copy", () => {
+    expect(connectorErrorText(err(), en)).toContain("MCP server");
+    expect(connectorErrorText(err("unauthorized"), en)).toContain("headers");
   });
 });

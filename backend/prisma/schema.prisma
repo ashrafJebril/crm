@@ -2206,9 +2206,9 @@ model Connector {
   id                    String              @id @default(cuid())
   workspaceId           String
   workspace             Workspace           @relation("WorkspaceConnectors", fields: [workspaceId], references: [id], onDelete: Cascade)
-  provider              String // "calendly" | "hubspot" | "custom" (pipedrive/salla/foodics reserved)
+  provider              String // "calendly" | "hubspot" | "odoo" | "custom" (pipedrive/salla/foodics reserved)
   name                  String
-  /// "oauth" | "headers" | "none"
+  /// "oauth" | "headers" | "none" | "apikey"
   authKind              String
   /// "pending" | "active" | "needs_reconnect" | "disconnected"
   status                String              @default("pending")

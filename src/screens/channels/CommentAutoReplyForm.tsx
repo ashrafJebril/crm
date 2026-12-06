@@ -3,6 +3,7 @@ import { api } from "@/api/client";
 import { useFetch } from "@/api/useFetch";
 import type { ChannelDto } from "@/lib/types";
 import { fieldInput, fieldLabel } from "./channelUi";
+import { commentReplyOrDefault } from "./channelModel";
 
 type Tx = (en: string, ar: string) => string;
 
@@ -75,7 +76,7 @@ export function CommentAutoReplyForm({
   );
   const stats = rule ? q.data?.stats?.[rule.id] : undefined;
 
-  const [form, setForm] = useState(EMPTY);
+  const [form, setForm] = useState(() => ({ ...EMPTY, commentReply: commentReplyOrDefault(null, tx) }));
   const [keywordDraft, setKeywordDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,18 +86,23 @@ export function CommentAutoReplyForm({
   // including in Zernio's own dashboard.
   useEffect(() => {
     if (!rule) {
-      setForm(EMPTY);
+      setForm({ ...EMPTY, commentReply: commentReplyOrDefault(null, tx) });
       return;
     }
     setForm({
       keywords: rule.keywords,
       matchMode: rule.matchMode,
       dmMessage: rule.dmMessage,
-      commentReply: rule.commentReply ?? "",
+      // A rule saved before the public reply was required shows the default,
+      // so Save is offered and the next save fixes it.
+      commentReply: commentReplyOrDefault(rule.commentReply, tx),
       replyOncePerPerson: rule.replyOncePerPerson,
       dmDelaySeconds: rule.dmDelaySeconds,
       handoffToAgent: rule.handoffToAgent,
     });
+    // `tx` is left out on purpose: App makes a new one on every render, and
+    // resetting on it would wipe what the owner is typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rule]);
 
   const dirty =
@@ -110,7 +116,10 @@ export function CommentAutoReplyForm({
       form.handoffToAgent !== rule.handoffToAgent);
   // "any" answers every comment, so it is the one mode that needs no keyword.
   const anyComment = form.matchMode === "any";
-  const canSave = (anyComment || form.keywords.length > 0) && form.dmMessage.trim().length > 0;
+  const canSave =
+    (anyComment || form.keywords.length > 0) &&
+    form.dmMessage.trim().length > 0 &&
+    form.commentReply.trim().length > 0;
   const enabled = rule?.enabled ?? false;
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
@@ -136,7 +145,7 @@ export function CommentAutoReplyForm({
         keywords: form.keywords,
         matchMode: form.matchMode,
         dmMessage: form.dmMessage,
-        commentReply: form.commentReply || null,
+        commentReply: form.commentReply.trim(),
         replyOncePerPerson: form.replyOncePerPerson,
         dmDelaySeconds: form.dmDelaySeconds,
         handoffToAgent: form.handoffToAgent,
@@ -378,9 +387,10 @@ export function CommentAutoReplyForm({
           dir="auto"
           disabled={!canEdit}
           maxLength={200}
+          required
           value={form.commentReply}
           onChange={(e) => setForm((f) => ({ ...f, commentReply: e.target.value }))}
-          placeholder={tx("Optional — e.g. “Sent you a DM 📩”", "اختياري — مثل: «بعتنالك عالخاص 📩»")}
+          placeholder={tx("e.g. “Sent you a message 📩”", "مثل: «بعتنالك عالخاص 📩»")}
           style={fieldInput}
         />
       </label>
