@@ -1312,7 +1312,9 @@ model Workspace {
   workflows               Workflow[]               @relation("WorkspaceWorkflows")
   commentAutoReplies      CommentAutoReply[]       @relation("WorkspaceCommentAutoReplies")
   commentLeads            CommentLead[]            @relation("WorkspaceCommentLeads")
-  workflowRuns            WorkflowRun[]            @relation("WorkspaceWorkflowRuns")
+  /// Loyalty OTP back-relation.
+  otpDispatches           OtpDispatch[]            @relation("WorkspaceOtpDispatches")
+  workflowRuns           WorkflowRun[]            @relation("WorkspaceWorkflowRuns")
   /// SP-24 back-relation.
   lifecycleDeliveries     LifecycleDelivery[]      @relation("WorkspaceLifecycleDeliveries")
 
@@ -2491,4 +2493,39 @@ model CommentLead {
   @@unique([workspaceId, commentId])
   @@index([workspaceId, platform, authorId])
   @@index([workspaceId, contactId])
+}
+
+/// Loyalty OTP: one WhatsApp verification code sent for the Kewy loyalty
+/// platform (POST /webhooks/loyalty/otp). The row exists so the send's own
+/// Zernio webhooks (sent / delivered / read / failed) are recognised and kept
+/// out of the inbox. It never holds the code, and the phone only as a hash.
+model OtpDispatch {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation("WorkspaceOtpDispatches", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  /// The caller's id for this code (one per code sent); a retry with the same
+  /// id never sends a second message.
+  requestId    String
+  /// The Zernio account (WhatsApp number) it went out from.
+  accountId    String
+  /// sha256 of the recipient's digits (no "+"): matches a webhook that
+  /// arrives before the send's own answer.
+  phoneHash    String
+  templateName String
+
+  /// Zernio's message id, from the send's answer or the first webhook.
+  providerMessageId String?
+  /// sending | sent | delivered | read | failed | rejected
+  status            String  @default("sending")
+  /// Why a send was refused or failed (a stable code, never Meta's wording).
+  failureCode       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([workspaceId, requestId])
+  @@index([accountId, providerMessageId])
+  @@index([accountId, phoneHash, createdAt])
+  @@index([createdAt])
 }

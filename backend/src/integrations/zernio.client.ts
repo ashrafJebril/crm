@@ -1018,6 +1018,50 @@ export class ZernioClient {
   }
 
   /**
+   * Loyalty OTP: an approved AUTHENTICATION template carrying a one-time code
+   * to one phone (POST /inbox/conversations, as in Zernio's OpenAPI: the
+   * recipient is `participantId`, digits only). The code is the body's only
+   * variable and the OTP button's value: Meta's send shape for an
+   * authentication button is a `url` sub-type at index 0, which Zernio fills
+   * from `templateButtonParams`. `buttonSubType` null sends the body alone.
+   * The `Idempotency-Key` makes a retry replay the first answer instead of
+   * sending a second code. `timeoutMs` is short: the customer waits on the
+   * sign-up page.
+   */
+  async sendOtpTemplate(input: {
+    accountId: string;
+    phoneDigits: string;
+    templateName: string;
+    templateLanguage: string;
+    code: string;
+    buttonSubType: "url" | "copy_code" | null;
+    idempotencyKey: string;
+    timeoutMs: number;
+  }): Promise<{ messageId: string | null }> {
+    const res = await this.request<{
+      messageId?: string;
+      data?: { messageId?: string };
+      message?: { id?: string; _id?: string };
+    }>("POST", "/inbox/conversations", {
+      headers: { "Idempotency-Key": input.idempotencyKey },
+      timeoutMs: input.timeoutMs,
+      body: {
+        accountId: input.accountId,
+        participantId: input.phoneDigits,
+        templateName: input.templateName,
+        templateLanguage: input.templateLanguage,
+        templateParams: [input.code],
+        ...(input.buttonSubType
+          ? { templateButtonParams: [{ index: 0, subType: input.buttonSubType, value: input.code }] }
+          : {}),
+      },
+    });
+    return {
+      messageId: res?.data?.messageId ?? res?.messageId ?? res?.message?.id ?? res?.message?._id ?? null,
+    };
+  }
+
+  /**
    * SP-12: one page of a broadcast's per-recipient state (read-only GET
    * /broadcasts/{id}/recipients?skip&limit&status). Every field is typed
    * from Zernio's documentation and read defensively: the id scheme of
@@ -1090,7 +1134,13 @@ export class ZernioClient {
   private async request<T>(
     method: string,
     path: string,
-    opts: { query?: Record<string, string | undefined>; body?: unknown; headers?: Record<string, string> },
+    opts: {
+      query?: Record<string, string | undefined>;
+      body?: unknown;
+      headers?: Record<string, string>;
+      /** Defaults to 20 s. */
+      timeoutMs?: number;
+    },
   ): Promise<T> {
     const key = this.requireKey();
     const url = new URL(this.baseUrl + path);
@@ -1110,7 +1160,7 @@ export class ZernioClient {
           ...(opts.headers ?? {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
       });
     } catch (e) {
       const timedOut = (e as Error).name === "TimeoutError";

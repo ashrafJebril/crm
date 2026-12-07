@@ -30,6 +30,9 @@ import { McpTokenController } from "./mcp-token.controller";
 import { McpTokenService } from "./mcp-token.service";
 import { TiremallWebhooksController } from "./tiremall-webhooks.controller";
 import { TiremallWebhooksService } from "./tiremall-webhooks.service";
+import { LoyaltyOtpController } from "./loyalty-otp.controller";
+import { LoyaltyOtpService } from "./loyalty-otp.service";
+import { LoyaltyOtpLedger } from "./loyalty-otp-ledger";
 import { AiBridgeService } from "./ai-bridge.service";
 import { AiReplyController } from "./ai-reply.controller";
 import { MediaModule } from "../media/media.module";
@@ -54,6 +57,8 @@ import { AgentReplyGate } from "../agent/agent-reply-gate";
     LConfigController,
     McpTokenController,
     TiremallWebhooksController,
+    // Loyalty OTP: inert until LOYALTY_OTP_SECRET + LOYALTY_OTP_WORKSPACE_ID are set.
+    LoyaltyOtpController,
     // Inert until KEWY_AI_URL + KEWY_AI_WEBHOOK_SECRET are set: without them
     // AiBridgeService reports unconfigured and every signature check fails.
     AiReplyController,
@@ -79,6 +84,9 @@ import { AgentReplyGate } from "../agent/agent-reply-gate";
     LAgentSetupService,
     McpTokenService,
     TiremallWebhooksService,
+    LoyaltyOtpService,
+    // Also read by ZernioService.handleEvent, so OTP statuses skip the inbox.
+    LoyaltyOtpLedger,
     AiBridgeService,
     AiHandoffService,
     // SP-20: every automatic reply path asks the gate first.
