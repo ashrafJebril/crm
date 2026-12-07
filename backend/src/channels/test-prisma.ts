@@ -438,6 +438,8 @@ const DEFAULTS: Record<string, () => Row> = {
   lifecycleDelivery: () => ({ runId: null }),
   // SP-28
   usageEvent: () => ({ qty: 1, at: new Date(), walletTxId: null }),
+  // Loyalty OTP
+  otpDispatch: () => ({ status: "sending", providerMessageId: null, failureCode: null }),
   appointment: () => ({
     serviceId: null,
     resourceId: null,
@@ -558,6 +560,8 @@ const SP15_UNIQUES: Record<string, Array<[string, string[]]>> = {
     ["ApiKey_hash_key", ["hash"]],
   ],
   webhookDelivery: [["WebhookDelivery_endpointId_eventId_key", ["endpointId", "eventId"]]],
+  // Loyalty OTP: one row per code (a retry reads the first one).
+  otpDispatch: [["OtpDispatch_workspaceId_requestId_key", ["workspaceId", "requestId"]]],
   // SP-28: usage metering is idempotent per source.
   usageEvent: [["UsageEvent_idempotencyKey_key", ["idempotencyKey"]]],
 };
@@ -977,6 +981,8 @@ export function makeFakePrisma(seed: Partial<Tables> = {}) {
 
   const prisma: any = {
     db,
+    // Loyalty OTP
+    otpDispatch: model("otpDispatch"),
     channel: model("channel"),
     integration: model("integration"),
     conversation: model("conversation"),

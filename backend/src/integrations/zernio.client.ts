@@ -982,6 +982,10 @@ export class ZernioClient {
    * parameters and optional header media (POST /inbox/conversations). The
    * `Idempotency-Key` (kept 24 h by Zernio) makes a retry replay the original
    * response instead of sending a second message.
+   *
+   * The recipient goes as `participantId`, the phone's digits with the country
+   * code and no "+" (Zernio's OpenAPI; the body has no `phone` field). `phone`
+   * here is the stored E.164 number.
    */
   async sendTemplateToPhone(input: {
     accountId: string;
@@ -1002,7 +1006,7 @@ export class ZernioClient {
       headers: { "Idempotency-Key": input.idempotencyKey },
       body: {
         accountId: input.accountId,
-        phone: input.phone,
+        participantId: input.phone.replace(/\D/g, ""),
         templateName: input.templateName,
         templateLanguage: input.templateLanguage,
         templateParams: input.templateParams,
@@ -1012,6 +1016,50 @@ export class ZernioClient {
     return {
       messageId: res?.data?.messageId ?? res?.messageId ?? res?.message?.id ?? res?.message?._id ?? null,
       conversationId: res?.data?.conversationId ?? res?.conversationId ?? res?.conversation?.id ?? res?.conversation?._id ?? null,
+    };
+  }
+
+  /**
+   * Loyalty OTP: an approved AUTHENTICATION template carrying a one-time code
+   * to one phone (POST /inbox/conversations, as in Zernio's OpenAPI: the
+   * recipient is `participantId`, digits only). The code is the body's only
+   * variable and the OTP button's value: Meta's send shape for an
+   * authentication button is a `url` sub-type at index 0, which Zernio fills
+   * from `templateButtonParams`. `buttonSubType` null sends the body alone.
+   * The `Idempotency-Key` makes a retry replay the first answer instead of
+   * sending a second code. `timeoutMs` is short: the customer waits on the
+   * sign-up page.
+   */
+  async sendOtpTemplate(input: {
+    accountId: string;
+    phoneDigits: string;
+    templateName: string;
+    templateLanguage: string;
+    code: string;
+    buttonSubType: "url" | "copy_code" | null;
+    idempotencyKey: string;
+    timeoutMs: number;
+  }): Promise<{ messageId: string | null }> {
+    const res = await this.request<{
+      messageId?: string;
+      data?: { messageId?: string };
+      message?: { id?: string; _id?: string };
+    }>("POST", "/inbox/conversations", {
+      headers: { "Idempotency-Key": input.idempotencyKey },
+      timeoutMs: input.timeoutMs,
+      body: {
+        accountId: input.accountId,
+        participantId: input.phoneDigits,
+        templateName: input.templateName,
+        templateLanguage: input.templateLanguage,
+        templateParams: [input.code],
+        ...(input.buttonSubType
+          ? { templateButtonParams: [{ index: 0, subType: input.buttonSubType, value: input.code }] }
+          : {}),
+      },
+    });
+    return {
+      messageId: res?.data?.messageId ?? res?.messageId ?? res?.message?.id ?? res?.message?._id ?? null,
     };
   }
 
@@ -1088,7 +1136,13 @@ export class ZernioClient {
   private async request<T>(
     method: string,
     path: string,
-    opts: { query?: Record<string, string | undefined>; body?: unknown; headers?: Record<string, string> },
+    opts: {
+      query?: Record<string, string | undefined>;
+      body?: unknown;
+      headers?: Record<string, string>;
+      /** Defaults to 20 s. */
+      timeoutMs?: number;
+    },
   ): Promise<T> {
     const key = this.requireKey();
     const url = new URL(this.baseUrl + path);
@@ -1108,7 +1162,7 @@ export class ZernioClient {
           ...(opts.headers ?? {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
       });
     } catch (e) {
       const timedOut = (e as Error).name === "TimeoutError";

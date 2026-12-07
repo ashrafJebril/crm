@@ -294,9 +294,10 @@ describe("ZernioClient SP-13 launch calls", () => {
     expect(c.url).toBe("https://zernio.com/api/v1/inbox/conversations");
     expect(c.method).toBe("POST");
     expect(c.headers["Idempotency-Key"]).toBe("crm-cr-r1");
+    // The recipient is `participantId`: digits, country code, no "+".
     expect(c.body).toEqual({
       accountId: "acc1",
-      phone: "+962790000001",
+      participantId: "962790000001",
       templateName: "eid",
       templateLanguage: "ar",
       templateParams: ["Lina", "عمّان"],

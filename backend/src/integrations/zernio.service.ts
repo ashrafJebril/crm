@@ -53,6 +53,7 @@ import { defaultZernioWhatsappAccountId } from "../channels/default-channel";
 import { applyTemplateProviderStatus } from "../templates/templates.service";
 import { sentByData } from "../conversations/message-sender";
 import { AgentReplyGate } from "../agent/agent-reply-gate";
+import { LoyaltyOtpLedger } from "./loyalty-otp-ledger";
 
 /**
  * Zernio integration — one provider for Facebook, Instagram, WhatsApp, TikTok
@@ -143,6 +144,9 @@ export class ZernioService {
     @Optional() private readonly replyGate?: AgentReplyGate,
     // SP-28: usage metering (global BillingModule); absent in hand-built specs.
     @Optional() private readonly usage?: UsageService,
+    // Loyalty OTP (IntegrationsModule): codes sent for the loyalty platform
+    // keep their statuses to themselves. Absent in hand-built specs.
+    @Optional() private readonly otpLedger?: LoyaltyOtpLedger,
   ) {
     this.channels = channelResolver ?? new ChannelResolver(prisma);
     this.tracker = tracker ?? new RecipientTrackerService(prisma);
@@ -2522,6 +2526,12 @@ export class ZernioService {
       type === "message.read" ||
       type === "message.failed"
     ) {
+      // Loyalty OTP: a sign-up code sent for the loyalty platform is not a
+      // conversation. Its status is kept on its own row, and nothing reaches
+      // the inbox (the ingest fallback below) or campaign tracking.
+      if (this.otpLedger && (await this.otpLedger.absorb(type, payload))) {
+        return { ok: true };
+      }
       const { updated, channel } = await this.applyStatus(type, payload);
       // SP-12: the same event updates campaign recipient rows (and may stamp
       // a queued one by phone, ruling 2). Never throws.
@@ -3519,6 +3529,8 @@ export interface ZernioWebhookEvent {
       referral?: unknown;
       /** SP-15: Zernio's ad attribution `{adId, name, synced, …}`. */
       ad?: unknown;
+      /** WhatsApp template sends: the approved template's name (Zernio docs, message.sent). */
+      templateName?: string;
     } | null;
   };
   /** SP-15: CTWA attribution at the payload root (as Zernio's docs place it). */

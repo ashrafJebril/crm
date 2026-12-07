@@ -86,6 +86,9 @@ const SCOPED_MODELS = new Set([
   // Comment auto-reply: the rule, and the comment leads it attributes.
   "CommentAutoReply",
   "CommentLead",
+  // Loyalty OTP (defence in depth): the send and the webhook run without a
+  // context and name the workspace or the Zernio account explicitly.
+  "OtpDispatch",
 ]);
 
 const READ_ACTIONS = new Set([

@@ -126,6 +126,9 @@ export class PrismaService implements OnModuleDestroy {
   get commentAutoReply() { return this.client.commentAutoReply; }
   /** Lead attribution for comment auto-reply (which reel, which ad). */
   get commentLead() { return this.client.commentLead; }
+  /** Loyalty OTP: one row per sign-up code sent for the loyalty platform
+   *  (never the code itself). Read by the Zernio webhook with no context. */
+  get otpDispatch() { return this.client.otpDispatch; }
   get webhookEndpoint() { return this.client.webhookEndpoint; }
   get webhookDelivery() { return this.client.webhookDelivery; }
 
