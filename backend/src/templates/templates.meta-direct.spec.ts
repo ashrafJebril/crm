@@ -126,6 +126,29 @@ describe("TemplatesService — WhatsApp connected directly to Meta", () => {
     expect(prisma.template.create).toHaveBeenCalled();
   });
 
+  it("submits an AUTHENTICATION template in Meta's casing: OTP with otp_type COPY_CODE", async () => {
+    fetchMock.mockReturnValueOnce(
+      graphReply({ id: "meta-otp-1", status: "PENDING", category: "AUTHENTICATION" }),
+    );
+    const { svc, zernio } = build();
+
+    await svc.create(workspaceId, {
+      name: "kewy_otp",
+      lang: "ar",
+      category: "AUTHENTICATION",
+      authentication: { addSecurityRecommendation: true, codeExpirationMinutes: 5 },
+    });
+
+    expect(zernio.createWhatsAppTemplate).not.toHaveBeenCalled();
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toMatchObject({ name: "kewy_otp", language: "ar", category: "AUTHENTICATION" });
+    expect(body.components).toEqual([
+      { type: "BODY", add_security_recommendation: true },
+      { type: "FOOTER", code_expiration_minutes: 5 },
+      { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE" }] },
+    ]);
+  });
+
   it("reconciles the list against the WABA's templates on the Graph API", async () => {
     fetchMock.mockReturnValueOnce(
       graphReply({

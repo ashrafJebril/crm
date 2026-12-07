@@ -392,9 +392,13 @@ describe("TemplatesService.update — edits reach Meta", () => {
 
     const row = await svc.update("ws1", "t1", { body: "New body {{1}}" });
 
-    expect(client.updateWhatsAppTemplate).toHaveBeenCalledWith("acc1", "order_update", [
-      { type: "body", text: "New body {{1}}", example: { body_text: [["sample1"]] } },
-    ]);
+    expect(client.updateWhatsAppTemplate).toHaveBeenCalledWith(
+      "acc1",
+      "order_update",
+      [{ type: "body", text: "New body {{1}}", example: { body_text: [["sample1"]] } }],
+      // The row's language: Zernio needs it once the name has several.
+      "en",
+    );
     expect(row.status).toBe("pending");
   });
 
@@ -684,6 +688,150 @@ describe("TemplatesService.create — Zernio's lowercase component contract", ()
       { type: "quick_reply", text: "Thanks" },
       { type: "url", text: "Track", url: "https://example.com" },
     ]);
+  });
+});
+
+/**
+ * AUTHENTICATION templates (one-time codes). Meta writes the message itself in
+ * the template's language, so the CRM sends only the two options and the
+ * copy-code button, in Meta's shape, and never a body text, header or label.
+ */
+describe("TemplatesService — AUTHENTICATION templates", () => {
+  const build = (row?: Record<string, unknown>) => {
+    const prisma = {
+      // SP-19: no mirrored channel yet, so the legacy Integration row is used.
+      channel: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
+      integration: { findFirst: jest.fn().mockResolvedValue({ pageId: "acc1", provider: "zernio" }) },
+      template: {
+        findFirst: jest.fn().mockResolvedValue(row ?? null),
+        create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: "t9", ...data })),
+        update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ ...row, ...data })),
+      },
+    };
+    const client = {
+      createWhatsAppTemplate: jest
+        .fn()
+        .mockResolvedValue({ id: "m1", name: "kewy_otp", status: "PENDING", language: "ar" }),
+      updateWhatsAppTemplate: jest
+        .fn()
+        .mockResolvedValue({ id: "m1", name: "kewy_otp", status: "PENDING", language: "ar" }),
+    };
+    const svc = new TemplatesService(
+      prisma as unknown as PrismaService,
+      client as unknown as ZernioClient,
+    );
+    return { svc, prisma, client };
+  };
+
+  it("submits Meta's shape: a textless body, the expiry footer and a copy-code button with no label", async () => {
+    const { svc, client, prisma } = build();
+
+    const row = await svc.create("ws1", {
+      name: "kewy_otp",
+      lang: "ar",
+      category: "AUTHENTICATION",
+      authentication: { addSecurityRecommendation: true, codeExpirationMinutes: 5 },
+    });
+
+    const sent = client.createWhatsAppTemplate.mock.calls[0][0];
+    expect(sent).toMatchObject({ accountId: "acc1", name: "kewy_otp", category: "AUTHENTICATION", language: "ar" });
+    expect(sent.components).toEqual([
+      { type: "body", add_security_recommendation: true },
+      { type: "footer", code_expiration_minutes: 5 },
+      { type: "buttons", buttons: [{ type: "otp", otp_type: "copy_code" }] },
+    ]);
+    expect(row.status).toBe("pending");
+    expect(row.metaTemplateId).toBe("m1");
+    // Meta's own text and button arrive with the next list read.
+    expect(prisma.template.create.mock.calls[0][0].data).toMatchObject({
+      category: "AUTHENTICATION",
+      body: null,
+      footer: null,
+      headerType: null,
+      headerMediaId: null,
+      buttons: null,
+    });
+  });
+
+  it("ignores a body, header, footer and buttons sent with one, and omits the footer without an expiry", async () => {
+    const { svc, client } = build();
+
+    await svc.create("ws1", {
+      name: "kewy_otp",
+      lang: "en",
+      category: "AUTHENTICATION",
+      body: "Your code is {{1}}",
+      footer: "Kewy",
+      headerType: "text",
+      headerContent: "Code",
+      buttons: [{ type: "QUICK_REPLY", text: "Thanks" }],
+      authentication: { addSecurityRecommendation: false, codeExpirationMinutes: null },
+    });
+
+    expect(client.createWhatsAppTemplate.mock.calls[0][0].components).toEqual([
+      { type: "body", add_security_recommendation: false },
+      { type: "buttons", buttons: [{ type: "otp", otp_type: "copy_code" }] },
+    ]);
+  });
+
+  it("adds the security line by default when the options are left out", async () => {
+    const { svc, client } = build();
+
+    await svc.create("ws1", { name: "kewy_otp", lang: "en", category: "AUTHENTICATION" });
+
+    expect(client.createWhatsAppTemplate.mock.calls[0][0].components[0]).toEqual({
+      type: "body",
+      add_security_recommendation: true,
+    });
+  });
+
+  it("an edit of its options reaches Meta for the row's language, and keeps Meta's stored text", async () => {
+    const { svc, client, prisma } = build({
+      id: "t1",
+      name: "kewy_otp",
+      lang: "ar",
+      category: "AUTHENTICATION",
+      status: "approved",
+      metaTemplateId: "m1",
+      body: "*{{1}}* هو رمز التحقق الخاص بك.",
+      footer: "تنتهي صلاحية هذا الرمز خلال 5 دقائق.",
+    });
+
+    const row = await svc.update("ws1", "t1", {
+      authentication: { addSecurityRecommendation: true, codeExpirationMinutes: 10 },
+    });
+
+    expect(client.updateWhatsAppTemplate).toHaveBeenCalledWith(
+      "acc1",
+      "kewy_otp",
+      [
+        { type: "body", add_security_recommendation: true },
+        { type: "footer", code_expiration_minutes: 10 },
+        { type: "buttons", buttons: [{ type: "otp", otp_type: "copy_code" }] },
+      ],
+      "ar",
+    );
+    expect(row.status).toBe("pending");
+    const data = prisma.template.update.mock.calls[0][0].data;
+    expect(data.body).toBeUndefined();
+    expect(data.footer).toBeUndefined();
+    expect(data.buttons).toBeUndefined();
+  });
+
+  it("a body edit without its options changes nothing at Meta", async () => {
+    // Meta owns the text; sending defaults here would silently drop the expiry line.
+    const { svc, client } = build({
+      id: "t1",
+      name: "kewy_otp",
+      lang: "en",
+      category: "AUTHENTICATION",
+      status: "approved",
+      metaTemplateId: "m1",
+    });
+
+    await svc.update("ws1", "t1", { body: "Something else" });
+
+    expect(client.updateWhatsAppTemplate).not.toHaveBeenCalled();
   });
 });
 

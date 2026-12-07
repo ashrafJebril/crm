@@ -292,6 +292,23 @@ describe("ZernioClient template management", () => {
     expect(created.id).toBe("meta-new");
   });
 
+  it("edits one language of a template: the PATCH names the language", async () => {
+    // Zernio refuses an edit without `language` once a name has several
+    // languages, as an `ar` and an `en` copy of one OTP template do.
+    respond({ success: true, template: { id: "meta-1", name: "kewy_otp", status: "PENDING", language: "ar" } });
+
+    await client.updateWhatsAppTemplate("acc1", "kewy_otp", [{ type: "body", add_security_recommendation: true }], "ar");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/whatsapp/templates/kewy_otp");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({
+      accountId: "acc1",
+      language: "ar",
+      components: [{ type: "body", add_security_recommendation: true }],
+    });
+  });
+
   it("uses Meta's snake_case library field, and sends no components with it", async () => {
     // The wire contract is `library_template_name`; a camelCase key is silently
     // ignored by Zernio and the template comes back needing review instead.
