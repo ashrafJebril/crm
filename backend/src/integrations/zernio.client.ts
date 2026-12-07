@@ -980,6 +980,10 @@ export class ZernioClient {
    * parameters and optional header media (POST /inbox/conversations). The
    * `Idempotency-Key` (kept 24 h by Zernio) makes a retry replay the original
    * response instead of sending a second message.
+   *
+   * The recipient goes as `participantId`, the phone's digits with the country
+   * code and no "+" (Zernio's OpenAPI; the body has no `phone` field). `phone`
+   * here is the stored E.164 number.
    */
   async sendTemplateToPhone(input: {
     accountId: string;
@@ -1000,7 +1004,7 @@ export class ZernioClient {
       headers: { "Idempotency-Key": input.idempotencyKey },
       body: {
         accountId: input.accountId,
-        phone: input.phone,
+        participantId: input.phone.replace(/\D/g, ""),
         templateName: input.templateName,
         templateLanguage: input.templateLanguage,
         templateParams: input.templateParams,
