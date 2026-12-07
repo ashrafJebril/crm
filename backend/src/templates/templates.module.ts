@@ -13,11 +13,15 @@ import {
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from "class-validator";
 import { Type } from "class-transformer";
@@ -41,6 +45,18 @@ class TemplateButtonDto {
 }
 
 /**
+ * An AUTHENTICATION template's two options. Meta writes its text and its
+ * copy-code button itself, so body, header, footer and buttons are ignored
+ * for that category.
+ */
+class TemplateAuthenticationDto {
+  /** The "For your security, do not share this code." line. Default true. */
+  @IsOptional() @IsBoolean() addSecurityRecommendation?: boolean;
+  /** The "This code expires in N minutes." line, 1 to 90 (Meta's range). null or absent: no such line. */
+  @IsOptional() @IsInt() @Min(1) @Max(90) codeExpirationMinutes?: number | null;
+}
+
+/**
  * Note what is NOT here any more: `status` and `uses`.
  *
  * They used to be accepted from the client as an "escape hatch" that skipped
@@ -48,7 +64,7 @@ class TemplateButtonDto {
  * the workspace ended up advertising four approved templates Meta had never
  * seen. Status now comes only from Meta, via TemplatesService.
  */
-class CreateTemplateDto {
+export class CreateTemplateDto {
   @IsString() @IsNotEmpty() @MaxLength(512) name!: string;
   @IsIn(["en", "ar"]) lang!: "en" | "ar";
   @IsIn([...CATEGORIES]) category!: (typeof CATEGORIES)[number];
@@ -74,9 +90,12 @@ class CreateTemplateDto {
 
   /** Import a pre-approved template from Meta's library — no review wait. */
   @IsOptional() @IsString() libraryTemplateName?: string;
+
+  @IsOptional() @ValidateNested() @Type(() => TemplateAuthenticationDto)
+  authentication?: TemplateAuthenticationDto;
 }
 
-class UpdateTemplateDto {
+export class UpdateTemplateDto {
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(512) name?: string;
   @IsOptional() @IsIn(["en", "ar"]) lang?: "en" | "ar";
   @IsOptional() @IsIn([...CATEGORIES]) category?: (typeof CATEGORIES)[number];
@@ -88,6 +107,8 @@ class UpdateTemplateDto {
   @IsOptional() @IsString() @MaxLength(64) headerMediaId?: string | null;
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => TemplateButtonDto)
   buttons?: TemplateButtonDto[];
+  @IsOptional() @ValidateNested() @Type(() => TemplateAuthenticationDto)
+  authentication?: TemplateAuthenticationDto;
 }
 
 @Controller("templates")
@@ -153,6 +174,7 @@ class TemplatesController {
       bodyExamples: dto.bodyExamples,
       headerExamples: dto.headerExamples,
       libraryTemplateName: dto.libraryTemplateName,
+      authentication: dto.authentication,
     }, viewer);
   }
 
@@ -173,6 +195,7 @@ class TemplatesController {
       headerContent: dto.headerContent,
       headerMediaId: dto.headerMediaId,
       buttons: dto.buttons as unknown as Array<Record<string, unknown>> | undefined,
+      authentication: dto.authentication,
     }, viewer);
   }
 

@@ -131,7 +131,7 @@ export class MetaTemplatesClient {
 /**
  * TemplatesService builds components with Zernio's lowercase discriminators;
  * the Graph API documents them uppercase (HEADER/BODY, TEXT/IMAGE,
- * QUICK_REPLY/URL). Normalize on the way out.
+ * QUICK_REPLY/URL, OTP with otp_type COPY_CODE). Normalize on the way out.
  */
 function toMetaCasing(components: Array<Record<string, unknown>>) {
   return components.map((c) => {
@@ -141,6 +141,7 @@ function toMetaCasing(components: Array<Record<string, unknown>>) {
       out.buttons = (c.buttons as Array<Record<string, unknown>>).map((b) => ({
         ...b,
         type: String(b.type ?? "").toUpperCase(),
+        ...(typeof b.otp_type === "string" ? { otp_type: b.otp_type.toUpperCase() } : {}),
       }));
     }
     return out;

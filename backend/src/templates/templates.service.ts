@@ -127,10 +127,12 @@ interface TemplateBackend {
     components?: Array<Record<string, unknown>>;
     libraryTemplateName?: string;
   }): Promise<{ id: string | null; status: string; language?: string }>;
+  /** `language`: which of the name's languages (Zernio needs it once a name has several). */
   update(
     name: string,
     metaTemplateId: string,
     components: Array<Record<string, unknown>>,
+    language: string,
   ): Promise<{ status: string }>;
   remove(name: string, metaTemplateId: string | null): Promise<void>;
   library(name: string, language?: string): Promise<unknown>;
@@ -219,29 +221,24 @@ export interface CreateTemplateInput {
   headerExamples?: string[];
   /** Use a pre-approved template from Meta's library instead of our own components. */
   libraryTemplateName?: string;
+  /**
+   * AUTHENTICATION only: the template's two options (see `authComponents`).
+   * Meta writes the text and the button, so body, header, footer and
+   * buttons are ignored for that category.
+   */
+  authentication?: TemplateAuthentication;
 }
 
-/**
- * Where a workspace's templates live: its Zernio WhatsApp account, or the WABA
- * of a number connected directly to Meta. Both speak Meta's template model.
- */
-interface TemplateBackend {
-  kind: "zernio" | "meta";
-  list(): Promise<ZernioWhatsAppTemplate[]>;
-  create(body: {
-    name: string;
-    category: "AUTHENTICATION" | "MARKETING" | "UTILITY";
-    language: string;
-    components?: Array<Record<string, unknown>>;
-    libraryTemplateName?: string;
-  }): Promise<{ id: string | null; status: string; language?: string }>;
-  update(
-    name: string,
-    metaTemplateId: string,
-    components: Array<Record<string, unknown>>,
-  ): Promise<{ status: string }>;
-  remove(name: string, metaTemplateId: string | null): Promise<void>;
+/** An AUTHENTICATION template's options. */
+export interface TemplateAuthentication {
+  /** The "For your security, do not share this code." line. Default true. */
+  addSecurityRecommendation?: boolean;
+  /** The "This code expires in N minutes." line (1 to 90). null or absent: none. */
+  codeExpirationMinutes?: number | null;
 }
+
+/** The stored header columns of a template with no header. */
+const NO_HEADER = { headerType: null, headerContent: null, headerMediaId: null };
 
 const NOT_CONNECTED =
   "WhatsApp is not connected — connect it in Settings → Integrations first. " +
@@ -367,18 +364,23 @@ export class TemplatesService {
 
   /** Submit a template to Meta (custom) or import a pre-approved library one. */
   async create(workspaceId: string, input: CreateTemplateInput, viewer?: Viewer): Promise<TemplateRow> {
-    const header = this.normalizeHeader(input.headerType, input.headerContent, input.headerMediaId ?? null);
+    const auth = this.isAuthentication(input);
+    const header = auth
+      ? NO_HEADER
+      : this.normalizeHeader(input.headerType, input.headerContent, input.headerMediaId ?? null);
     // Validate the header file before anything reaches Meta (404 / mismatch / too large).
     await this.checkHeaderMedia(workspaceId, header, viewer);
     const backend = await this.backend(workspaceId);
     // Meta has to approve every template, so there is no such thing as a
     // local-only one. SP-13 ruling 6: one keyed 409 for every marketing action.
     if (!backend) throw campaignError("campaigns.whatsapp_not_connected");
-    this.assertSupported(backend, input);
+    if (!auth) this.assertSupported(backend, input);
 
     const components = input.libraryTemplateName
       ? undefined
-      : this.buildComponents({ ...input, ...(await this.submittable(workspaceId, header)) });
+      : auth
+        ? this.authComponents(input.authentication)
+        : this.buildComponents({ ...input, ...(await this.submittable(workspaceId, header)) });
     const created = await backend.create({
       name: input.name,
       category: this.metaCategory(input.category),
@@ -398,13 +400,14 @@ export class TemplatesService {
         category: input.category,
         status,
         uses: 0,
-        body: input.body ?? null,
-        footer: input.footer ?? null,
+        // AUTHENTICATION: Meta's own text and button arrive with the next list read.
+        body: auth ? null : (input.body ?? null),
+        footer: auth ? null : (input.footer ?? null),
         headerType: header.headerType,
         headerContent: header.headerContent,
         headerMediaId: header.headerMediaId,
         buttons:
-          input.buttons && input.buttons.length > 0 ? JSON.stringify(input.buttons) : null,
+          !auth && input.buttons && input.buttons.length > 0 ? JSON.stringify(input.buttons) : null,
         metaTemplateId: created.id ?? null,
         submittedAt: now,
         reviewedAt: status === "approved" ? now : null,
@@ -431,10 +434,13 @@ export class TemplatesService {
     })) as unknown as TemplateRow | null;
     if (!existing) throw new NotFoundException("Template not found");
 
+    // AUTHENTICATION: its two options are its only content (Meta writes the rest).
+    const auth = this.isAuthentication({ category: input.category ?? existing.category });
     const touchesHeader =
-      input.headerType !== undefined ||
-      input.headerContent !== undefined ||
-      input.headerMediaId !== undefined;
+      !auth &&
+      (input.headerType !== undefined ||
+        input.headerContent !== undefined ||
+        input.headerMediaId !== undefined);
     // The header after this edit. A file id is kept unless replaced, cleared,
     // or the header type changes.
     const typeChanged =
@@ -470,22 +476,26 @@ export class TemplatesService {
       buttons: input.buttons,
     };
 
-    const touchesContent =
-      input.body !== undefined ||
-      input.footer !== undefined ||
-      touchesHeader ||
-      input.buttons !== undefined;
+    const touchesContent = auth
+      ? input.authentication !== undefined
+      : input.body !== undefined ||
+        input.footer !== undefined ||
+        touchesHeader ||
+        input.buttons !== undefined;
 
     let status = existing.status;
     if (touchesContent && existing.metaTemplateId) {
       const backend = await this.backend(workspaceId);
       // SP-13 ruling 6: the edit has to reach Meta.
       if (!backend) throw campaignError("campaigns.whatsapp_not_connected");
-      this.assertSupported(backend, merged);
+      if (!auth) this.assertSupported(backend, merged);
       const updated = await backend.update(
         existing.name,
         existing.metaTemplateId,
-        this.buildComponents({ ...merged, ...(await this.submittable(workspaceId, header)) }),
+        auth
+          ? this.authComponents(input.authentication)
+          : this.buildComponents({ ...merged, ...(await this.submittable(workspaceId, header)) }),
+        existing.lang,
       );
       status = this.mapStatus(updated.status);
     }
@@ -498,8 +508,9 @@ export class TemplatesService {
         lang: input.lang ?? undefined,
         category: input.category ?? undefined,
         status,
-        body: input.body === undefined ? undefined : (input.body ?? null),
-        footer: input.footer === undefined ? undefined : (input.footer ?? null),
+        // AUTHENTICATION: Meta's own text stays until the next list read replaces it.
+        body: auth || input.body === undefined ? undefined : (input.body ?? null),
+        footer: auth || input.footer === undefined ? undefined : (input.footer ?? null),
         ...(touchesHeader
           ? {
               headerType: header.headerType,
@@ -508,7 +519,7 @@ export class TemplatesService {
             }
           : {}),
         buttons:
-          input.buttons === undefined
+          auth || input.buttons === undefined
             ? undefined
             : input.buttons.length > 0
               ? JSON.stringify(input.buttons)
@@ -772,7 +783,8 @@ export class TemplatesService {
         kind: "zernio",
         list: () => this.client.whatsappTemplates(accountId),
         create: (body) => this.client.createWhatsAppTemplate({ accountId, ...body }),
-        update: (name, _id, components) => this.client.updateWhatsAppTemplate(accountId, name, components),
+        update: (name, _id, components, language) =>
+          this.client.updateWhatsAppTemplate(accountId, name, components, language),
         remove: (name) => this.client.deleteWhatsAppTemplate(accountId, name),
         library: (name, language) => this.client.whatsappLibraryTemplate(accountId, name, language),
       };
@@ -835,6 +847,36 @@ export class TemplatesService {
     const c = String(category ?? "").toUpperCase();
     if (c === "AUTHENTICATION" || c === "MARKETING" || c === "UTILITY") return c;
     return "UTILITY";
+  }
+
+  /** A custom AUTHENTICATION template (a library import brings its own components). */
+  private isAuthentication(input: { category: string; libraryTemplateName?: string }): boolean {
+    return !input.libraryTemplateName && this.metaCategory(input.category) === "AUTHENTICATION";
+  }
+
+  /**
+   * An AUTHENTICATION template's components, in Meta's shape. Meta writes the
+   * message itself in the template's language ("<code> is your verification
+   * code."), so the body carries no text and there is no header. The options
+   * are the security line and the expiry line. The button is always copy-code,
+   * with no label of ours: WhatsApp supplies one in the template's language,
+   * and refuses an English label on a non-English template.
+   *
+   * Zernio's schema documents `text` as required on a body, but its validator
+   * accepts this textless body (checked 2026-12-07 against the live API with
+   * an unknown account: validation passes and the call stops at the account
+   * lookup), which is the shape Meta documents for this category.
+   */
+  private authComponents(auth: TemplateAuthentication | undefined): Array<Record<string, unknown>> {
+    const components: Array<Record<string, unknown>> = [
+      { type: "body", add_security_recommendation: auth?.addSecurityRecommendation ?? true },
+    ];
+    const minutes = auth?.codeExpirationMinutes;
+    if (minutes !== undefined && minutes !== null) {
+      components.push({ type: "footer", code_expiration_minutes: minutes });
+    }
+    components.push({ type: "buttons", buttons: [{ type: "otp", otp_type: "copy_code" }] });
+    return components;
   }
 
   /**

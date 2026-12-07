@@ -315,15 +315,20 @@ export class ZernioClient {
    * `whatsapp.template.status_updated` webhook. A template already PENDING
    * cannot be edited until Meta finishes.
    */
+  /**
+   * Edit one language of a template. Zernio requires `language` once the name
+   * has several languages (e.g. an `ar` and an `en` copy), so it is always sent.
+   */
   async updateWhatsAppTemplate(
     accountId: string,
     templateName: string,
     components: Array<Record<string, unknown>>,
+    language: string,
   ): Promise<ZernioWhatsAppTemplate> {
     const res = await this.request<{ template?: ZernioWhatsAppTemplate }>(
       "PATCH",
       `/whatsapp/templates/${encodeURIComponent(templateName)}`,
-      { body: { accountId, components } },
+      { body: { accountId, language, components } },
     );
     return (
       res.template ?? {
