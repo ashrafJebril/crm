@@ -203,8 +203,19 @@ function AdConversations({ adId, qs, tx, lang }: { adId: string; qs: string; tx:
                 href={`#/inbox?open=${encodeURIComponent(it.conversationId)}`}
                 style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 2px", color: "inherit", textDecoration: "none" }}
               >
-                <span dir="auto" style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {it.contactName || tx("Unnamed contact", "جهة اتصال بلا اسم")}
+                <span style={{ flex: 1, minWidth: 0, display: "grid", gap: 1 }}>
+                  <span dir="auto" style={{ fontWeight: 600, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "start" }}>
+                    {it.contactName || tx("Unnamed contact", "جهة اتصال بلا اسم")}
+                  </span>
+                  {it.messageText && (
+                    <span
+                      dir="auto"
+                      title={it.messageText}
+                      style={{ fontSize: 12, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "start" }}
+                    >
+                      {it.messageText}
+                    </span>
+                  )}
                 </span>
                 {it.firstTouch && (
                   <span style={{ fontSize: 10.5, color: "var(--info)", border: "1px solid color-mix(in oklch, var(--info) 35%, transparent)", borderRadius: 99, padding: "0 6px" }}>

@@ -135,7 +135,8 @@ describe("re-hosted ad creatives in the media library", () => {
 
 describe("ad error keys and ranges", () => {
   it("every key has its status and the key as message", () => {
-    expect(ADS_ERROR_KEYS.sort()).toEqual(["ads.not_found", "ads.range_invalid"]);
+    expect(ADS_ERROR_KEYS.sort()).toEqual(["ads.codes_invalid", "ads.not_found", "ads.range_invalid"]);
+    expect(adsError("ads.codes_invalid").getStatus()).toBe(400);
     expect(adsError("ads.not_found").getStatus()).toBe(404);
     expect(adsError("ads.range_invalid", { param: "from" }).getResponse()).toEqual({ statusCode: 400, message: "ads.range_invalid", param: "from" });
   });

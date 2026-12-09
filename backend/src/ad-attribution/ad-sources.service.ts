@@ -9,6 +9,8 @@ import { resolveDayRange } from "./ad-range";
 export const AD_FILTER_MAX = 500;
 export const AD_CONVERSATIONS_MAX = 100;
 export const AD_CONVERSATIONS_DEFAULT = 50;
+/** `AdConversationItem.messageText` is cut to this many characters. */
+export const AD_MESSAGE_TEXT_MAX = 280;
 
 /** `GET /ad-sources` item (the inbox Ad source filter). */
 export interface AdFilterItem {
@@ -26,6 +28,11 @@ export interface AdConversationItem {
   contactName: string | null;
   channelId: string | null;
   referredAt: Date;
+  /**
+   * The customer message that carried the referral (the ad's pre-filled text,
+   * where a message code shows), cut to AD_MESSAGE_TEXT_MAX. Null when empty.
+   */
+  messageText: string | null;
   firstTouch: boolean;
   status: string;
   assigneeId: string | null;
@@ -66,6 +73,14 @@ export async function attributionTimeZone(
   if (conn?.status === "active" && conn.timezone) return conn.timezone;
   const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { timezone: true } });
   return ws?.timezone ?? null;
+}
+
+/** A trimmed text of at most AD_MESSAGE_TEXT_MAX characters (code points), or null. */
+function snippet(body: string | null | undefined): string | null {
+  const text = (body ?? "").trim();
+  if (!text) return null;
+  const chars = Array.from(text);
+  return chars.length > AD_MESSAGE_TEXT_MAX ? `${chars.slice(0, AD_MESSAGE_TEXT_MAX).join("")}…` : text;
 }
 
 @Injectable()
@@ -136,6 +151,7 @@ export class AdSourcesService {
         referredAt: true,
         firstTouch: true,
         conversation: { select: { status: true, assigneeId: true, channelId: true } },
+        message: { select: { body: true } },
       },
     });
     const page = rows.slice(0, limit);
@@ -151,6 +167,7 @@ export class AdSourcesService {
         contactName: names.get(r.contactId) ?? null,
         channelId: r.conversation.channelId ?? r.channelId,
         referredAt: r.referredAt,
+        messageText: snippet(r.message?.body),
         firstTouch: r.firstTouch,
         status: r.conversation.status,
         assigneeId: r.conversation.assigneeId,
