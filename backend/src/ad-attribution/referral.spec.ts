@@ -1,11 +1,13 @@
 import {
   BODY_MAX,
   HEADLINE_MAX,
+  RAW_MAX,
   URL_MAX,
   adAccountIdOf,
   creativeLink,
   parseMetaReferral,
   parseZernioReferral,
+  rawReferral,
 } from "./referral";
 
 const META = {
@@ -34,7 +36,31 @@ describe("parseMetaReferral", () => {
       welcomeText: "Hi! How can we help?",
       ctwaClid: "ARAkLkA8rmlFeiCktEJQ",
       names: null,
+      raw: META,
     });
+  });
+
+  it("raw is the referral as received, unmodelled fields included, and a copy", () => {
+    const sent = { ...META, ads_context_data: { ad_title: "T", post_id: "9" }, headline: "x".repeat(HEADLINE_MAX + 1) };
+    const r = parseMetaReferral(sent);
+    // The over-long headline is dropped from the modelled field, not from raw.
+    expect(r?.headline).toBeNull();
+    expect(r?.raw).toEqual(sent);
+    expect(r?.raw).not.toBe(sent);
+    expect((r?.raw as typeof sent).ads_context_data).not.toBe(sent.ads_context_data);
+  });
+
+  it("raw is dropped whole when over the cap or not storable, and the referral is kept", () => {
+    const big = parseMetaReferral({ ...META, extra: "x".repeat(RAW_MAX) });
+    expect(big).toMatchObject({ sourceId: "120210000000001", ctwaClid: "ARAkLkA8rmlFeiCktEJQ", raw: null });
+    // Postgres JSONB refuses a NUL inside a string.
+    expect(parseMetaReferral({ ...META, extra: "a\u0000b" })).toMatchObject({ sourceId: "120210000000001", raw: null });
+    expect(rawReferral({})).toBeNull();
+    expect(rawReferral([1])).toBeNull();
+    expect(rawReferral("x")).toBeNull();
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    expect(rawReferral(loop)).toBeNull();
   });
 
   it("absent referral fields stay null (Status placement)", () => {
@@ -104,6 +130,12 @@ describe("parseZernioReferral", () => {
   it("synced names and the ad account are taken", () => {
     const r = parseZernioReferral({ metadata: { referral: META, ad: ad({ synced: true, name: "Real ad name" }) } });
     expect(r?.names).toEqual({ adName: "Real ad name", adSetName: "S", campaignName: "C", adAccountId: "act_998877" });
+  });
+
+  it("raw keeps Zernio's referral and ad objects, each only when sent", () => {
+    expect(parseZernioReferral({ metadata: { referral: META, ad: ad(), buttonPayload: "x" } })?.raw).toEqual({ referral: META, ad: ad() });
+    expect(parseZernioReferral({ metadata: { referral: META } })?.raw).toEqual({ referral: META });
+    expect(parseZernioReferral({ event: "conversation.started", metadata: { ad: ad() } })?.raw).toEqual({ ad: ad() });
   });
 
   it("reads root metadata and message.metadata", () => {

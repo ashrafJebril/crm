@@ -187,6 +187,10 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /ad-sources/:id/conversations": "conversations.view",
   // SP-15 Task 2: ad metrics (spend, started, cost) are reports.
   "GET /ad-sources/overview": "reports.view",
+  // Conversations per message code: aggregate counts, like the overview.
+  "GET /ad-sources/codes": "reports.view",
+  // Per-ad pipeline funnel: aggregate counts; its ticket figures also need tickets.view (checked in the service).
+  "GET /ad-sources/funnel": "reports.view",
   "GET /ad-sources/:id": "reports.view",
   // SP-15 Task 2: Meta Ads connect (ruling 7). The callback is public; its
   // state JWT binds workspace + user and the user's connectors.manage is re-checked.

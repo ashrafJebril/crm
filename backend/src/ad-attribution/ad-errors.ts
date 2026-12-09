@@ -5,11 +5,12 @@ import { BadRequestException, HttpException, NotFoundException } from "@nestjs/c
  * `message` is the key itself (the frontend maps it through `tx`), extras
  * ride along.
  */
-export type AdsErrorKey = "ads.not_found" | "ads.range_invalid";
+export type AdsErrorKey = "ads.not_found" | "ads.range_invalid" | "ads.codes_invalid";
 
 const STATUS: Record<AdsErrorKey, 400 | 404> = {
   "ads.not_found": 404,
   "ads.range_invalid": 400,
+  "ads.codes_invalid": 400,
 };
 
 export const ADS_ERROR_KEYS = Object.keys(STATUS) as AdsErrorKey[];

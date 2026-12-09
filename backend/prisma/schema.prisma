@@ -1792,7 +1792,9 @@ model AdSource {
   @@index([workspaceId, adAccountId])
 }
 
-/// SP-15: one referral-bearing inbound message (a "conversation started" touch).
+/// SP-15: one ad touch of a conversation. Usually a referral-bearing inbound
+/// message (`messageId`); a Messenger/Instagram ad click in an existing thread
+/// arrives as a referral with no message, and is keyed by `eventKey` instead.
 model AdReferral {
   id             String       @id @default(cuid())
   workspaceId    String
@@ -1803,10 +1805,18 @@ model AdReferral {
   conversation   Conversation @relation("ConversationAdReferrals", fields: [conversationId], references: [id], onDelete: Cascade)
   contactId      String
   channelId      String?
-  messageId      String       @unique // our Message.id; redelivery-safe
-  message        Message      @relation("MessageAdReferral", fields: [messageId], references: [id], onDelete: Cascade)
+  messageId      String?      @unique // our Message.id; redelivery-safe. Null for a touch with no message.
+  message        Message?     @relation("MessageAdReferral", fields: [messageId], references: [id], onDelete: Cascade)
+  /// Redelivery key of a touch with no message: the provider's event id, or
+  /// sender + timestamp when it sends none. Null when `messageId` is set.
+  eventKey       String?      @unique
   provider       String // "zernio" | "meta"
   ctwaClid       String? // null when Meta omits it (WhatsApp Status placements)
+  /// The provider's attribution object as received, for fields we do not model
+  /// yet: Meta-direct = `messages[].referral`; Zernio = `{ referral, ad }` from
+  /// its `metadata`. Null for rows older than the column, and when the object
+  /// is over the size cap or cannot be stored as JSONB.
+  referralRaw    Json?
   firstTouch     Boolean      @default(false)
   referredAt     DateTime
 

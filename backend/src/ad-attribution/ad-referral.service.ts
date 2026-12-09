@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
-import type { AdSource } from "@prisma/client";
+import type { AdSource, Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { MediaService } from "../media/media.service";
 import { parseMetaReferral, parseZernioReferral, type NormalizedReferral, type ReferralDropKey } from "./referral";
@@ -15,8 +15,14 @@ export interface CaptureInput {
   channelId: string | null;
   conversationId: string;
   contactId: string;
-  /** Our Message.id of the inbound message that carried the referral. */
-  messageId: string;
+  /** Our Message.id of the inbound message that carried the referral; null for a referral with no message. */
+  messageId: string | null;
+  /**
+   * Redelivery key of a referral with no message (the provider's event id, or
+   * sender + timestamp). Ignored when `messageId` is set; a touch with
+   * neither is not stored.
+   */
+  eventKey?: string | null;
   provider: ReferralProvider;
   referral: NormalizedReferral;
   /** The message time. */
@@ -42,6 +48,8 @@ export interface SyncAdInput {
 /** Creative fields filled from referrals, never overwritten with null. */
 const CREATIVE = ["headline", "body", "mediaType", "sourceUrl", "welcomeText"] as const;
 const SOURCE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** `AdReferral.eventKey` is cut to this length. */
+export const EVENT_KEY_MAX = 200;
 
 type Db = Pick<PrismaService, "adSource">;
 
@@ -121,7 +129,7 @@ export class AdReferralService {
     this.fetchCreative = fetchCreative ?? makeFetchCreative();
   }
 
-  /** Zernio `message.received` / `conversation.started` (inbound only). Never throws. */
+  /** Zernio `message.received` / `conversation.started` / `referral.received` (inbound only). Never throws. */
   async captureZernio(evt: unknown, ctx: CaptureContext): Promise<CaptureResult | null> {
     let referral: NormalizedReferral | null = null;
     try {
@@ -132,7 +140,7 @@ export class AdReferralService {
     return referral ? this.capture({ ...ctx, provider: "zernio", referral }) : null;
   }
 
-  /** Meta-direct `messages[].referral`. Never throws. */
+  /** Meta-direct: WhatsApp `messages[].referral`, or a Messenger / Instagram `referral`. Never throws. */
   async captureMeta(raw: unknown, ctx: CaptureContext): Promise<CaptureResult | null> {
     if (raw === undefined || raw === null) return null;
     let referral: NormalizedReferral | null = null;
@@ -153,8 +161,9 @@ export class AdReferralService {
    *    conversation and ad with the same `ctwaClid`, or, for a Zernio touch
    *    without a click id, any touch for this conversation and ad;
    * 2. upsert the workspace's AdSource (fill-only for creative fields);
-   * 3. in ONE transaction (review M1): insert the touch (`messageId` unique:
-   *    a redelivery is a no-op and returns null) and set the conversation's
+   * 3. in ONE transaction (review M1): insert the touch (`messageId`, or
+   *    `eventKey` for a referral with no message, is unique: a redelivery is
+   *    a no-op and returns null) and set the conversation's
    *    first touch only while `adSourceId` is null (one guarded update, so
    *    only one referral wins, also under a race);
    * 4. move first/lastReferredAt with guarded updates, never backwards (M2);
@@ -188,7 +197,15 @@ export class AdReferralService {
 
   private async doCapture(input: CaptureInput): Promise<CaptureResult | null> {
     const { workspaceId, referral: ref, at } = input;
-    const seen = await this.prisma.adReferral.findUnique({ where: { messageId: input.messageId }, select: { id: true } });
+    // The touch's own key: its message, else the provider's event.
+    const messageId = input.messageId ?? null;
+    const eventKey = messageId ? null : input.eventKey?.slice(0, EVENT_KEY_MAX) || null;
+    if (!messageId && !eventKey) {
+      this.log.warn(`referral_without_key provider=${input.provider}`);
+      return null;
+    }
+    const own = messageId ? { messageId } : { eventKey: eventKey! };
+    const seen = await this.prisma.adReferral.findUnique({ where: own, select: { id: true } });
     if (seen) return null;
 
     const key = { workspaceId, sourceType: ref.sourceType, sourceId: ref.sourceId };
@@ -211,9 +228,12 @@ export class AdReferralService {
             conversationId: input.conversationId,
             contactId: input.contactId,
             channelId: input.channelId,
-            messageId: input.messageId,
+            messageId,
+            eventKey,
             provider: input.provider,
             ctwaClid: ref.ctwaClid,
+            // A Json column takes no plain null: an absent key stores SQL NULL.
+            ...(ref.raw ? { referralRaw: ref.raw as Prisma.InputJsonObject } : {}),
             firstTouch: false,
             referredAt: at,
           },
@@ -226,7 +246,7 @@ export class AdReferralService {
         data: { adSourceId: src.id, adReferredAt: at },
       });
       if (won.count !== 1) return false;
-      await tx.adReferral.updateMany({ where: { messageId: input.messageId, workspaceId }, data: { firstTouch: true } });
+      await tx.adReferral.updateMany({ where: { ...own, workspaceId }, data: { firstTouch: true } });
       return true;
     });
     if (firstTouch === null) return null;

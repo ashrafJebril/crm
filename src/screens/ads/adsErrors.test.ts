@@ -31,6 +31,7 @@ const ERROR_KEYS = [
   "meta_ads.meta_refused",
   "ads.not_found",
   "ads.range_invalid",
+  "ads.codes_invalid",
 ];
 const CALLBACK_CODES = ["invalid_state", "cancelled", "forbidden", "not_configured", "encryption_unavailable", "exchange_failed"];
 const REASONS = ["token_refused", "account_refused"];
