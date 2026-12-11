@@ -91,5 +91,7 @@ primary_region = "fra"
 #   HJZ_JWT_ACCESS_SECRET, HJZ_OUTBOUND_URL, HJZ_WEBHOOK_SECRET, JOTECK_CRM_SECRET
 #   LOYALTY_OTP_SECRET, LOYALTY_OTP_WORKSPACE_ID   (optional — loyalty WhatsApp OTP;
 #     the other LOYALTY_OTP_* settings have defaults, see backend/.env.example)
+#   SAMEMHA_ORDER_SECRET, SAMEMHA_ORDER_PHONES   (optional — Samemha new-order
+#     WhatsApp alerts; see backend/.env.example)
 #   DO_SPACES_KEY, DO_SPACES_SECRET, DO_SPACES_BUCKET, DO_SPACES_REGION,
 #   DO_SPACES_ENDPOINT, DO_SPACES_CDN_ENDPOINT   (optional — S3 media storage)

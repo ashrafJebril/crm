@@ -33,6 +33,8 @@ import { TiremallWebhooksService } from "./tiremall-webhooks.service";
 import { LoyaltyOtpController } from "./loyalty-otp.controller";
 import { LoyaltyOtpService } from "./loyalty-otp.service";
 import { LoyaltyOtpLedger } from "./loyalty-otp-ledger";
+import { SamemhaOrderController } from "./samemha-order.controller";
+import { SamemhaOrderService } from "./samemha-order.service";
 import { AiBridgeService } from "./ai-bridge.service";
 import { AiReplyController } from "./ai-reply.controller";
 import { MediaModule } from "../media/media.module";
@@ -59,6 +61,8 @@ import { AgentReplyGate } from "../agent/agent-reply-gate";
     TiremallWebhooksController,
     // Loyalty OTP: inert until LOYALTY_OTP_SECRET + LOYALTY_OTP_WORKSPACE_ID are set.
     LoyaltyOtpController,
+    // Samemha order alerts: inert until SAMEMHA_ORDER_SECRET + SAMEMHA_ORDER_PHONES are set.
+    SamemhaOrderController,
     // Inert until KEWY_AI_URL + KEWY_AI_WEBHOOK_SECRET are set: without them
     // AiBridgeService reports unconfigured and every signature check fails.
     AiReplyController,
@@ -87,6 +91,7 @@ import { AgentReplyGate } from "../agent/agent-reply-gate";
     LoyaltyOtpService,
     // Also read by ZernioService.handleEvent, so OTP statuses skip the inbox.
     LoyaltyOtpLedger,
+    SamemhaOrderService,
     AiBridgeService,
     AiHandoffService,
     // SP-20: every automatic reply path asks the gate first.
