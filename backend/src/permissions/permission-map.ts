@@ -157,6 +157,7 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "POST /webhooks/l/should-reply": "public",
   "POST /webhooks/tiremall/customers": "public",
   "POST /webhooks/loyalty/otp": "public",
+  "POST /webhooks/samemha/order": "public",
   "POST /webhooks/workflows/:workflowId": "public",
   "POST /mcp/v1": "public",
   "GET /media/:id/public": "public",
