@@ -53,6 +53,7 @@ import { defaultZernioWhatsappAccountId } from "../channels/default-channel";
 import { applyTemplateProviderStatus } from "../templates/templates.service";
 import { sentByData } from "../conversations/message-sender";
 import { AgentReplyGate } from "../agent/agent-reply-gate";
+import { SamemhaOrderService, type SamemhaCustomerReply } from "./samemha-order.service";
 import { LoyaltyOtpLedger } from "./loyalty-otp-ledger";
 
 /**
@@ -144,8 +145,12 @@ export class ZernioService {
     @Optional() private readonly replyGate?: AgentReplyGate,
     // SP-28: usage metering (global BillingModule); absent in hand-built specs.
     @Optional() private readonly usage?: UsageService,
+    // Samemha order confirmation (IntegrationsModule): a customer's
+    // "تأكيد الطلب" is answered here, not by the AI. Absent in hand-built specs.
+    @Optional() private readonly samemhaOrders?: SamemhaOrderService,
     // Loyalty OTP (IntegrationsModule): codes sent for the loyalty platform
-    // keep their statuses to themselves. Absent in hand-built specs.
+    // keep their statuses to themselves. Absent in hand-built specs. Kept
+    // last: loyalty-otp-ledger.spec passes it as the last argument.
     @Optional() private readonly otpLedger?: LoyaltyOtpLedger,
   ) {
     this.channels = channelResolver ?? new ChannelResolver(prisma);
@@ -2968,8 +2973,26 @@ export class ZernioService {
 
     // SP-12: a customer message may be a reply to a campaign sent from this
     // number within 72 h. The attributor never throws.
+    let orderAnswer: SamemhaCustomerReply | null = null;
     if (!isOutbound) {
       const parts = zernioReplyParts(evt);
+      // Samemha: the customer's answer to an order confirmation request
+      // (never throws). Answered right away; the AI and the ticket below
+      // leave it alone.
+      if (!isCard && this.samemhaOrders) {
+        orderAnswer = await this.samemhaOrders.onCustomerReply({
+          workspaceId,
+          channel,
+          phone: phoneFromParticipantId(channel, participantId) ?? contact.phone,
+          text: parts.text.trim() || text,
+          messageId: externalMsgId,
+        });
+        if (orderAnswer) {
+          await this.sendInDbConversation(workspaceId, conv.id, orderAnswer.reply, undefined, undefined, "ai").catch(
+            (e: unknown) => this.log.warn(`samemha order answer not sent: ${e instanceof Error ? e.message : String(e)}`),
+          );
+        }
+      }
       await this.attributor.onInbound({
         workspaceId,
         channelId,
@@ -3011,7 +3034,7 @@ export class ZernioService {
     // a human has taken it over (aiPausedAt), same as the kewy-ai path below.
     // An escalated thread gets no auto-reply either (as on Telegram/web chat).
     // Nor does a card (isCard above).
-    if (!isOutbound && !isCard && conv.aiEnabled && !conv.aiPausedAt && !conv.escalated && this.lAgent.enabled) {
+    if (!isOutbound && !isCard && !orderAnswer && conv.aiEnabled && !conv.aiPausedAt && !conv.escalated && this.lAgent.enabled) {
       this.queueAgentReply(workspaceId, conv.id, text, contact.id, { media: agentMedia, ownText: body ?? "" });
     }
     // Lifecycle automation (never throws): a customer message opens a ticket
@@ -3021,13 +3044,16 @@ export class ZernioService {
     if (isOutbound) {
       await this.pipelineAutomation.onOutboundReply(workspaceId, contact.id);
     } else {
-      await this.pipelineAutomation.onInboundMessage(
-        workspaceId,
-        contact.id,
-        conv.id,
-        channel,
-        text || undefined,
-      );
+      // A confirmed order needs nobody: no ticket. A change request does.
+      if (orderAnswer?.action !== "confirm") {
+        await this.pipelineAutomation.onInboundMessage(
+          workspaceId,
+          contact.id,
+          conv.id,
+          channel,
+          text || undefined,
+        );
+      }
       this.events?.emit(WORKFLOW_TRIGGER_EVENT, {
         workspaceId,
         triggerType: "message_received",
@@ -3057,6 +3083,7 @@ export class ZernioService {
       if (
         !isOutbound &&
         !isCard &&
+        !orderAnswer &&
         conv.aiEnabled &&
         !conv.aiPausedAt &&
         !conv.escalated &&

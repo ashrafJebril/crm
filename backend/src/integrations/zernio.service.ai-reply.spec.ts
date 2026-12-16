@@ -732,3 +732,57 @@ describe("SP-20 reply gate wiring", () => {
     expect(prisma.db.message.filter((m: { from: string }) => m.from === "human")).toHaveLength(2);
   });
 });
+
+describe("ZernioService — Samemha order confirmation answers", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const withOrders = (svc: ZernioService, answer: unknown) => {
+    const onCustomerReply = jest.fn().mockResolvedValue(answer);
+    (svc as unknown as { samemhaOrders: unknown }).samemhaOrders = { onCustomerReply };
+    return onCustomerReply;
+  };
+  const pipeline = (svc: ZernioService) =>
+    (svc as unknown as { pipelineAutomation: { onInboundMessage: jest.Mock } }).pipelineAutomation;
+
+  it("answers a confirmation itself: no AI, no ticket", async () => {
+    const ask = jest.fn().mockResolvedValue({ answer: "AI text" });
+    const { svc, send, notifyInbound } = build({ id: CONV, aiEnabled: true, channel: "facebook" }, ask, {
+      bridgeConfigured: true,
+    });
+    const onCustomerReply = withOrders(svc, { action: "confirm", reply: "تم تأكيد طلبك" });
+
+    await svc.handleEvent({ ...inbound, message: { ...inbound.message, text: "تأكيد الطلب" } } as never);
+    await settle();
+
+    expect(onCustomerReply).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: WS, text: "تأكيد الطلب", messageId: "m-1" }),
+    );
+    expect(send).toHaveBeenCalledWith(WS, CONV, "تم تأكيد طلبك", undefined, undefined, "ai");
+    expect(ask).not.toHaveBeenCalled();
+    expect(notifyInbound).not.toHaveBeenCalled();
+    expect(pipeline(svc).onInboundMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the ticket for a change request, still without the AI", async () => {
+    const ask = jest.fn().mockResolvedValue({ answer: "AI text" });
+    const { svc } = build({ id: CONV, aiEnabled: true, channel: "facebook" }, ask);
+    withOrders(svc, { action: "change", reply: "اكتب لنا شو بدك تعدّل" });
+
+    await svc.handleEvent(inbound as never);
+    await settle();
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(pipeline(svc).onInboundMessage).toHaveBeenCalled();
+  });
+
+  it("lets any other message through to the AI as before", async () => {
+    const ask = jest.fn().mockResolvedValue({ answer: "AI text" });
+    const { svc } = build({ id: CONV, aiEnabled: true, channel: "facebook" }, ask);
+    withOrders(svc, null);
+
+    await svc.handleEvent(inbound as never);
+    await settle();
+
+    expect(ask).toHaveBeenCalled();
+  });
+});
