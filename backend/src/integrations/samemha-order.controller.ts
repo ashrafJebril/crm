@@ -1,6 +1,6 @@
 import { Body, Controller, Headers, HttpCode, Post } from "@nestjs/common";
 import { Public } from "../auth/public.decorator";
-import { SamemhaOrderDto } from "./samemha-order.dto";
+import { SamemhaConfirmDto, SamemhaOrderDto } from "./samemha-order.dto";
 import { SamemhaOrderService } from "./samemha-order.service";
 
 /**
@@ -18,5 +18,14 @@ export class SamemhaOrderController {
   notify(@Headers("x-samemha-secret") secret: string | undefined, @Body() body: SamemhaOrderDto) {
     this.svc.verifySecret(secret);
     return this.svc.notify(body);
+  }
+
+  /** Ask the customer to confirm the order on WhatsApp (samemhaConfirmConfig). */
+  @Public()
+  @Post("order/confirm")
+  @HttpCode(200)
+  confirm(@Headers("x-samemha-secret") secret: string | undefined, @Body() body: SamemhaConfirmDto) {
+    this.svc.verifySecret(secret);
+    return this.svc.requestConfirmation(body);
   }
 }
