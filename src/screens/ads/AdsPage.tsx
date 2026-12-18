@@ -10,6 +10,8 @@ import { TITLES } from "@/shell/nav";
 import { useTweaks } from "@/tweaks/context";
 import { Banner } from "../channels/channelUi";
 import { AdCard, Figure } from "./AdCard";
+import { AdCodes } from "./AdCodes";
+import { AdFunnel } from "./AdFunnel";
 import { AdDetail } from "./AdDetail";
 import { AdsDailyChart } from "./AdsDailyChart";
 import { adsErrorText } from "./adsErrors";
@@ -47,9 +49,10 @@ function useRange(): [AdsRange, (r: AdsRange) => void] {
 }
 
 /**
- * SP-15 Ads screen (`#/ads`): click-to-WhatsApp ads, the conversations they
- * started, their Meta-reported spend and cost per conversation, a per-ad
- * page (`?ad=<id>`) and the Meta Ads connection (`?tab=connection`).
+ * SP-15 Ads screen (`#/ads`): click-to-message ads (WhatsApp, Messenger,
+ * Instagram), the conversations they started, their Meta-reported spend and
+ * cost per conversation, the pipeline funnel per ad and per message code, a
+ * per-ad page (`?ad=<id>`) and the Meta Ads connection (`?tab=connection`).
  *
  * The Salma ads-chat backend (`backend/src/ads`) is untouched; its UI is
  * deferred to SP-18 (ruling R11).
@@ -95,8 +98,8 @@ export default function AdsPage() {
       <PageHeader
         title={tx(TITLES.ads.en, TITLES.ads.ar)}
         subtitle={tx(
-          "Conversations your click-to-WhatsApp ads started, what they spent and what each conversation cost.",
-          "المحادثات التي بدأتها إعلانات النقر للمراسلة على واتساب، وما أنفقته، وتكلفة كل محادثة.",
+          "Conversations your click-to-message ads started on WhatsApp, Messenger and Instagram, what they spent and what each conversation cost.",
+          "المحادثات التي بدأتها إعلانات النقر للمراسلة على واتساب وماسنجر وإنستغرام، وما أنفقته، وتكلفة كل محادثة.",
         )}
       />
       <div style={{ padding: "4px 24px 32px", display: "grid", gap: 14, maxWidth: 1180 }}>
@@ -327,8 +330,8 @@ function Overview({
                 {o.everReferred
                   ? tx("Pick a longer range to see earlier ads.", "اختر نطاقًا أطول لعرض الإعلانات السابقة.")
                   : tx(
-                      "When someone messages you from a click-to-WhatsApp ad, the ad and its conversations appear here.",
-                      "عندما يراسلك أحد من إعلان نقر للمراسلة على واتساب، يظهر الإعلان ومحادثاته هنا.",
+                      "When someone messages you from a click-to-message ad on WhatsApp, Messenger or Instagram, the ad and its conversations appear here.",
+                      "عندما يراسلك أحد من إعلان نقر للمراسلة على واتساب أو ماسنجر أو إنستغرام، يظهر الإعلان ومحادثاته هنا.",
                     )}
               </div>
             </div>
@@ -360,6 +363,9 @@ function Overview({
           )}
         </>
       )}
+
+      <AdFunnel query={query} tx={tx} lang={lang} onOpenAd={onOpenAd} />
+      <AdCodes query={query} tx={tx} lang={lang} />
     </div>
   );
 }

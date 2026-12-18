@@ -59,7 +59,8 @@ const fmtDate = (iso: string | null | undefined, lang: Lang): string | null => {
 
 /**
  * SP-15: the thread-header attribution card: creative, headline, "From ad ·
- * <date>", and a link to the ad's page for reports.view holders.
+ * <date> · Ad id <Meta's id>", and a link to the ad's page for reports.view
+ * holders. The id is left out when it already is the label (an unnamed ad).
  */
 export function AdAttributionCard({
   ad,
@@ -77,6 +78,7 @@ export function AdAttributionCard({
   const label = adLabel(ad, tx);
   const date = fmtDate(referredAt, lang);
   const headline = ad.headline?.trim();
+  const sourceId = label.kind === "id" ? "" : ad.sourceId?.trim();
   return (
     <div
       role="note"
@@ -111,6 +113,13 @@ export function AdAttributionCard({
             </>
           ) : (
             tx("From ad", "من إعلان")
+          )}
+          {sourceId && (
+            <>
+              {" · "}
+              {ad.sourceType === "post" ? tx("Post id", "معرّف المنشور") : tx("Ad id", "معرّف الإعلان")}{" "}
+              <bdi className="mono" style={{ userSelect: "all" }}>{sourceId}</bdi>
+            </>
           )}
         </div>
       </div>

@@ -1672,9 +1672,81 @@ export interface AdConversationItem {
   contactName: string | null;
   channelId: string | null;
   referredAt: string;
+  /** The customer message that carried the referral (cut by the server); null when empty. */
+  messageText: string | null;
   firstTouch: boolean;
   status: string;
   assigneeId: string | null;
+}
+
+/** One message code (`GET /ad-sources/codes`). */
+export interface AdCodeRow {
+  code: string;
+  /** Conversations whose first customer message carried the code, in the range. */
+  conversations: number;
+  /** Of those, the ones that also have an ad referral. */
+  fromAds: number;
+  /** Conversation channel → count. */
+  byChannel: Record<string, number>;
+  /** Customers of those conversations with a ticket in the pipeline. */
+  leads: number;
+  /** Stage id → customers whose ticket reached it (empty without a pipeline). */
+  reached: Record<string, number>;
+}
+
+/** A stage of the pipeline a funnel is read against. */
+export interface FunnelStage {
+  id: string;
+  key: string;
+  label: string;
+  labelAr: string;
+  order: number;
+  isWon: boolean;
+  isTerminal: boolean;
+}
+
+/** The pipeline of a funnel, with its stages in board order. */
+export interface FunnelPipeline {
+  id: string;
+  name: string;
+  nameAr: string;
+  stages: FunnelStage[];
+}
+
+/** Why a funnel has no stage figures: no `tickets.view`, or the workspace has no pipeline. */
+export type FunnelUnavailable = "forbidden" | "no_pipeline";
+
+/** One ad of `GET /ad-sources/funnel`. */
+export interface AdFunnelRow {
+  id: string;
+  sourceId: string;
+  sourceType: string;
+  adName: string | null;
+  headline: string | null;
+  /** Distinct conversations with a touch of the ad in the range. */
+  conversations: number;
+  leads: number;
+  reached: Record<string, number>;
+}
+
+/** `GET /ad-sources/funnel?from&to`: most conversations first. */
+export interface AdsFunnel {
+  range: { from: string; to: string; tz: string };
+  pipeline: FunnelPipeline | null;
+  unavailable: FunnelUnavailable | null;
+  ads: AdFunnelRow[];
+  totalAds: number;
+}
+
+/** `GET /ad-sources/codes?from&to&codes=K1,K2`: one row per requested code, in the order asked. */
+export interface AdCodesReport {
+  range: { from: string; to: string; tz: string };
+  codes: AdCodeRow[];
+  /** More messages matched than the server reads: the counts are a lower bound. */
+  truncated: boolean;
+  /** The pipeline `leads` and `reached` are read against. */
+  pipeline: FunnelPipeline | null;
+  unavailable: FunnelUnavailable | null;
 }
 
 // ─── SP-11 insights (mirror of backend/src/insights/insights.dto.ts) ─────────

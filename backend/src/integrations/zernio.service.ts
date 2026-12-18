@@ -99,6 +99,12 @@ export type HistoryImportSkipReason =
   | "busy"
   | "rate_limited";
 
+/**
+ * Channels whose inbound events may carry an ad referral: click-to-WhatsApp,
+ * and Messenger / Instagram ads that open a thread. Other channels never do.
+ */
+const AD_REFERRAL_CHANNELS = new Set(["whatsapp", "facebook", "instagram"]);
+
 @Injectable()
 export class ZernioService {
   private readonly log = new Logger(ZernioService.name);
@@ -2450,6 +2456,17 @@ export class ZernioService {
       await this.ingestInbound(payload);
       return { ok: true };
     }
+    // An ad click in an existing Messenger / Instagram thread: a referral with
+    // no message. Attribution only, so it never fails the webhook (Zernio
+    // would redeliver for ~51 hours).
+    if (type === "referral.received") {
+      try {
+        return await this.ingestReferral(payload);
+      } catch (e) {
+        this.log.warn(`referral.received ingest failed: ${(e as Error).name}`);
+        return { ok: true };
+      }
+    }
     // Lead attribution for comment auto-reply. Zernio's automation sends the
     // private reply itself — we are only recording which post, and which ad,
     // the commenter came from. Never let this fail the webhook: Zernio retries
@@ -2718,6 +2735,60 @@ export class ZernioService {
     }
   }
 
+  /**
+   * `referral.received` (docs.zernio.com/webhooks/inbox/referral-received):
+   * a Messenger / Instagram referral that arrived without a message, with the
+   * referral object at the payload root and the customer in `sender.id`.
+   *
+   * It is stored as an ad touch of the thread the customer already has here.
+   * It never creates a contact or a conversation: a referral says nothing a
+   * customer wrote, so a thread we do not hold yet is left to its first
+   * message. Skips are logged as a key, without the payload.
+   */
+  private async ingestReferral(evt: ZernioWebhookEvent): Promise<{ ok: true; captured: boolean }> {
+    const skip = (key: string) => {
+      this.log.warn(`referral.received skipped: ${key}`);
+      return { ok: true as const, captured: false };
+    };
+    const accountId = evt.account?.accountId ?? evt.account?.id;
+    if (!accountId) return skip("no_account");
+    const ch = await this.channels.forInbound("zernio", accountId);
+    if (!ch) return skip("unknown_account");
+    const channel = (evt.account?.platform ?? ch.kind).toLowerCase();
+    if (!AD_REFERRAL_CHANNELS.has(channel)) return skip("channel_without_referrals");
+    const participantId = String(evt.sender?.id ?? evt.conversation?.participantId ?? "");
+    if (!participantId) return skip("no_sender");
+
+    const sent = evt.timestamp ? new Date(evt.timestamp) : null;
+    const at = sent && !Number.isNaN(sent.getTime()) ? sent : null;
+    // Zernio's event id is its documented dedupe key; without one, the
+    // sender and the event time identify the click.
+    const eventKey = evt.id ? `zernio:${evt.id}` : at ? `zernio:${accountId}:${participantId}:${at.getTime()}` : null;
+    if (!eventKey) return skip("no_event_key");
+
+    const contact = await this.prisma.contact.findFirst({
+      where: { workspaceId: ch.workspaceId, externalSource: channel, externalId: participantId },
+      select: { id: true },
+    });
+    if (!contact) return skip("unknown_contact");
+    const conv = await this.channels.findOrAdoptConversation(ch.workspaceId, contact.id, { id: ch.id, kind: channel });
+    if (!conv) return skip("unknown_conversation");
+
+    const touch = await this.adReferrals.captureZernio(evt, {
+      workspaceId: ch.workspaceId,
+      channelId: ch.id,
+      conversationId: conv.id,
+      contactId: contact.id,
+      messageId: null,
+      eventKey,
+      at: at ?? new Date(),
+    });
+    if (touch?.firstTouch) {
+      this.realtime.emitToWorkspace(ch.workspaceId, "inbox.activity", { channel, channelId: ch.id, conversationId: conv.id });
+    }
+    return { ok: true, captured: !!touch };
+  }
+
   private async ingestInbound(evt: ZernioWebhookEvent) {
     const accountId = evt.account?.accountId ?? evt.account?.id;
     if (!accountId) {
@@ -2980,13 +3051,15 @@ export class ZernioService {
         inboundMessageId: created?.id ?? null,
         at: now,
       });
-      // SP-15: a click-to-WhatsApp referral (WhatsApp only, ruling 4). After
-      // the message row exists; capture never throws (Review Focus 2). Only a
-      // customer event captures: an unmatched `message.sent` also reaches this
-      // path and may lack `direction` (review M4).
+      // SP-15: an ad referral riding this message: click-to-WhatsApp, or a
+      // Messenger / Instagram ad that opened a new thread (the parser reads
+      // both shapes). After the message row exists; capture never throws
+      // (Review Focus 2). Only a customer event captures: an unmatched
+      // `message.sent` also reaches this path and may lack `direction`
+      // (review M4).
       const eventType = evt.type ?? evt.event;
       if (
-        channel === "whatsapp" &&
+        AD_REFERRAL_CHANNELS.has(channel) &&
         created?.id &&
         (eventType === "message.received" || eventType === "conversation.started")
       ) {
@@ -3490,6 +3563,17 @@ function compactAge(d: Date): string {
 export interface ZernioWebhookEvent {
   type?: string;
   event?: string;
+  /** The event's own id (also `X-Zernio-Event-Id`): Zernio's dedupe key. */
+  id?: string;
+  /** When Zernio generated the event (UTC). */
+  timestamp?: string | number;
+  /**
+   * `referral.received`: Meta's Messenger / Instagram referral
+   * `{ ref, ad_id, source, type, ads_context_data }`, at the payload root.
+   */
+  referral?: unknown;
+  /** `referral.received`: the customer (`id` = PSID / IGSID). */
+  sender?: { id?: string; contactId?: string };
   /** `analytics.synced` — the exact envelope is undocumented, so the handler
    *  checks `data.profileId`, `account.profileId` and this root field. */
   profileId?: string;

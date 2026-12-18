@@ -237,6 +237,65 @@ export function totalsView(
   return { started: o.totals.started, figures };
 }
 
+// ─── Message codes (`#/ads?codes=K1,K2`) ──────────────────────────────────
+
+export const AD_CODES_MAX = 20;
+export const AD_CODES_STORAGE_KEY = "ads.messageCodes";
+/** The server's rule (`backend/src/ad-attribution/ad-codes.ts`): 2 to 20 letters, digits or hyphens. */
+const AD_CODE = /^[A-Za-z0-9][A-Za-z0-9-]{1,19}$/;
+
+/**
+ * Typed or hash codes → the list to ask for: split on commas and whitespace,
+ * first spelling kept, repeats in any letter case dropped. Null when a token
+ * is not a code or there are more than AD_CODES_MAX (the server would 400).
+ */
+export function parseCodesInput(raw: string | null | undefined): string[] | null {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of (raw ?? "").split(/[\s,]+/)) {
+    if (!token) continue;
+    if (!AD_CODE.test(token)) return null;
+    const key = token.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(token);
+  }
+  return out.length > AD_CODES_MAX ? null : out;
+}
+
+export const codesQueryString = (q: { from: string; to: string }, codes: string[]) =>
+  `${rangeQueryString(q)}&codes=${encodeURIComponent(codes.join(","))}`;
+
+/** Channel counts, largest first, then by channel key. */
+export const channelCounts = (byChannel: Record<string, number>): Array<[string, number]> =>
+  Object.entries(byChannel)
+    .filter(([, n]) => n > 0)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+
+/** A funnel count's share of its row's conversations ("40%"); null when there are none to share. */
+export function funnelShare(n: number, of: number): string | null {
+  if (!(of > 0) || !(n >= 0)) return null;
+  return `${Math.round((n / of) * 100)}%`;
+}
+
+/** The code list last used in this browser, or null (also when storage is unavailable). */
+export function readSavedCodes(): string | null {
+  try {
+    return window.localStorage.getItem(AD_CODES_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveCodes(codes: string[]): void {
+  try {
+    if (codes.length) window.localStorage.setItem(AD_CODES_STORAGE_KEY, codes.join(","));
+    else window.localStorage.removeItem(AD_CODES_STORAGE_KEY);
+  } catch {
+    // Private mode or a full quota: the hash still carries the list.
+  }
+}
+
 // ─── Labels ────────────────────────────────────────────────────────────────
 
 export interface AdLabel {

@@ -229,7 +229,7 @@ const DEFAULTS: Record<string, () => Row> = {
     firstReferredAt: null,
     lastReferredAt: null,
   }),
-  adReferral: () => ({ channelId: null, ctwaClid: null, firstTouch: false }),
+  adReferral: () => ({ channelId: null, messageId: null, eventKey: null, ctwaClid: null, referralRaw: null, firstTouch: false }),
   metaAdsConnection: () => ({
     status: "pending",
     statusReason: null,
@@ -532,7 +532,6 @@ const DEFAULTS: Record<string, () => Row> = {
 /** SP-15 unique constraints, as Postgres enforces them (P2002). */
 const SP15_UNIQUES: Record<string, Array<[string, string[]]>> = {
   adSource: [["AdSource_workspaceId_sourceType_sourceId_key", ["workspaceId", "sourceType", "sourceId"]]],
-  adReferral: [["AdReferral_messageId_key", ["messageId"]]],
   adSpendDaily: [["AdSpendDaily_adSourceId_date_key", ["adSourceId", "date"]]],
   metaAdsConnection: [["MetaAdsConnection_workspaceId_key", ["workspaceId"]]],
   metaLead: [["MetaLead_workspaceId_leadgenId_key", ["workspaceId", "leadgenId"]]],
@@ -567,6 +566,11 @@ const SP15_UNIQUES: Record<string, Array<[string, string[]]>> = {
 };
 /** SP-10: unique indexes over a nullable column (NULLs are distinct, as in Postgres). */
 const NULLABLE_UNIQUES: Record<string, Array<[string, string[]]>> = {
+  // A touch is keyed by its message, or by the provider's event when it has none.
+  adReferral: [
+    ["AdReferral_messageId_key", ["messageId"]],
+    ["AdReferral_eventKey_key", ["eventKey"]],
+  ],
   staffResource: [["StaffResource_workspaceId_userId_key", ["workspaceId", "userId"]]],
   // SP-21: @@unique([workspaceId, legacyRef]) (NULL legacyRefs are distinct).
   knowledgeSource: [["KnowledgeSource_workspaceId_legacyRef_key", ["workspaceId", "legacyRef"]]],
@@ -801,6 +805,13 @@ export function makeFakePrisma(seed: Partial<Tables> = {}) {
           for (const f of Object.keys(a._sum ?? {})) {
             g._sum ??= {};
             g._sum[f] = (g._sum[f] ?? 0) + (Number(x[f]) || 0);
+          }
+          // `_min` (the first customer message of a conversation, for message codes).
+          for (const f of Object.keys(a._min ?? {})) {
+            g._min ??= {};
+            const cur = g._min[f];
+            if (x[f] != null && (cur == null || x[f] < cur)) g._min[f] = x[f];
+            else g._min[f] ??= null;
           }
           // SP-15: `_max` (the inbox WhatsApp window query).
           for (const f of Object.keys(a._max ?? {})) {

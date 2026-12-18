@@ -1,7 +1,8 @@
 import { aiOnForNewConversation } from "../agent/answer-all";
-import { BadRequestException, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, Optional } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
+import { AdReferralService } from "../ad-attribution/ad-referral.service";
 
 /**
  * Meta sends Facebook Page and Instagram Business webhook events to the single
@@ -9,7 +10,17 @@ import { RealtimeService } from "../realtime/realtime.service";
  * one verify token + one HMAC secret (the app's secret). We dispatch on
  * `payload.object` (`page` vs `instagram`) and route each entry to the matching
  * Integration row by Page ID / IG User ID.
+ *
+ * Ad referrals (`{ ref, ad_id, source: "ADS", type, ads_context_data }`) reach
+ * this callback in three places, and all three are read:
+ *   - `messaging[].message.referral`: the first message of a thread an ad opened;
+ *   - `messaging[].referral`: an ad click in a thread that already exists
+ *     (the `messaging_referrals` field), with no message;
+ *   - `messaging[].postback.referral`: a Get Started tap that came from an ad.
  */
+
+/** Meta's Messenger / Instagram referral object; parsed defensively by AdReferralService. */
+type MetaReferral = unknown;
 
 interface PageMessagingEvent {
   sender?: { id: string };
@@ -20,7 +31,10 @@ interface PageMessagingEvent {
     text?: string;
     is_echo?: boolean;
     attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+    referral?: MetaReferral;
   };
+  referral?: MetaReferral;
+  postback?: { mid?: string; title?: string; payload?: string; referral?: MetaReferral };
 }
 
 interface IgMessagingEvent {
@@ -31,7 +45,10 @@ interface IgMessagingEvent {
     mid: string;
     text?: string;
     is_echo?: boolean;
+    referral?: MetaReferral;
   };
+  referral?: MetaReferral;
+  postback?: { mid?: string; title?: string; payload?: string; referral?: MetaReferral };
 }
 
 interface WebhookEntry {
@@ -52,6 +69,8 @@ export class MetaWebhooksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
+    // Unit specs may build the service without it; then no referral is captured.
+    @Optional() private readonly adReferrals?: AdReferralService,
   ) {}
 
   /** Meta's GET handshake. Mode must be "subscribe" and the verify_token must
@@ -148,7 +167,11 @@ export class MetaWebhooksService {
     evt: PageMessagingEvent,
   ) {
     const senderId = evt.sender?.id;
-    if (!senderId || !evt.message?.mid) return;
+    if (!senderId) return;
+    if (!evt.message?.mid) {
+      await this.captureStandaloneReferral(workspaceId, "facebook", pageId, senderId, evt);
+      return;
+    }
     // Skip echoes of our own outbound sends (Meta replays them via webhook).
     if (evt.message.is_echo || senderId === pageId) return;
 
@@ -174,7 +197,7 @@ export class MetaWebhooksService {
     });
 
     const body = evt.message.text ?? "[attachment]";
-    await this.appendInboundMessage({
+    const stored = await this.appendInboundMessage({
       workspaceId,
       contactId: contact.id,
       channel: "facebook",
@@ -182,6 +205,7 @@ export class MetaWebhooksService {
       timestamp: evt.timestamp,
       mid: evt.message.mid,
     });
+    await this.captureMessageReferral(workspaceId, contact.id, stored, evt.message.referral);
     this.realtime.emitToWorkspace(workspaceId, "inbox.activity", {
       channel: "facebook",
     });
@@ -193,7 +217,11 @@ export class MetaWebhooksService {
     evt: IgMessagingEvent,
   ) {
     const senderId = evt.sender?.id;
-    if (!senderId || !evt.message?.mid) return;
+    if (!senderId) return;
+    if (!evt.message?.mid) {
+      await this.captureStandaloneReferral(workspaceId, "instagram", igUserId, senderId, evt);
+      return;
+    }
     if (evt.message.is_echo || senderId === igUserId) return;
 
     const contact = await this.prisma.contact.upsert({
@@ -218,7 +246,7 @@ export class MetaWebhooksService {
     });
 
     const body = evt.message.text ?? "[attachment]";
-    await this.appendInboundMessage({
+    const stored = await this.appendInboundMessage({
       workspaceId,
       contactId: contact.id,
       channel: "instagram",
@@ -226,11 +254,77 @@ export class MetaWebhooksService {
       timestamp: evt.timestamp,
       mid: evt.message.mid,
     });
+    await this.captureMessageReferral(workspaceId, contact.id, stored, evt.message.referral);
     this.realtime.emitToWorkspace(workspaceId, "inbox.activity", {
       channel: "instagram",
     });
   }
 
+  /** The ad referral riding a stored message (a thread an ad just opened). Never throws. */
+  private async captureMessageReferral(
+    workspaceId: string,
+    contactId: string,
+    stored: StoredMessage | null,
+    referral: MetaReferral,
+  ): Promise<void> {
+    if (!stored || !referral || !this.adReferrals) return;
+    await this.adReferrals.captureMeta(referral, {
+      workspaceId,
+      channelId: stored.channelId,
+      conversationId: stored.conversationId,
+      contactId,
+      messageId: stored.messageId,
+      at: stored.at,
+    });
+  }
+
+  /**
+   * A referral with no message: an ad click in an existing thread
+   * (`messaging[].referral`) or a Get Started tap from an ad
+   * (`messaging[].postback.referral`). Stored as an ad touch of the thread
+   * the customer already has here; it never creates a contact or a
+   * conversation, so a thread we do not hold yet is left to its first
+   * message. Meta sends no event id: the sender and the event time are the
+   * redelivery key. Skips are logged as a key, without the payload.
+   */
+  private async captureStandaloneReferral(
+    workspaceId: string,
+    channel: "facebook" | "instagram",
+    accountId: string,
+    senderId: string,
+    evt: PageMessagingEvent | IgMessagingEvent,
+  ): Promise<void> {
+    const referral = evt.referral ?? evt.postback?.referral;
+    if (!referral || !this.adReferrals || senderId === accountId) return;
+    const skip = (key: string) => this.log.warn(`${channel} referral skipped: ${key}`);
+    const at = typeof evt.timestamp === "number" ? new Date(evt.timestamp) : null;
+    if (!at || Number.isNaN(at.getTime())) return skip("no_timestamp");
+    const contact = await this.prisma.contact.findFirst({
+      where: { workspaceId, externalSource: channel, externalId: senderId },
+      select: { id: true },
+    });
+    if (!contact) return skip("unknown_contact");
+    // The same key appendInboundMessage files this customer's messages under.
+    const conv = await this.prisma.conversation.findFirst({
+      where: { workspaceId, contactId: contact.id, channel },
+      select: { id: true, channelId: true },
+    });
+    if (!conv) return skip("unknown_conversation");
+    const touch = await this.adReferrals.captureMeta(referral, {
+      workspaceId,
+      channelId: conv.channelId ?? null,
+      conversationId: conv.id,
+      contactId: contact.id,
+      messageId: null,
+      eventKey: `meta:${channel}:${accountId}:${senderId}:${at.getTime()}`,
+      at,
+    });
+    if (touch?.firstTouch) {
+      this.realtime.emitToWorkspace(workspaceId, "inbox.activity", { channel, conversationId: conv.id });
+    }
+  }
+
+  /** Stores an inbound message; null for a redelivery (nothing stored). */
   private async appendInboundMessage(input: {
     workspaceId: string;
     contactId: string;
@@ -238,7 +332,7 @@ export class MetaWebhooksService {
     body: string;
     timestamp?: number;
     mid?: string;
-  }) {
+  }): Promise<StoredMessage | null> {
     // Idempotency: Meta redelivers webhooks on any non-200/timeout, so the same
     // `mid` can arrive repeatedly. Skip if we've already stored it — otherwise
     // the unread counter double-counts and the thread shows duplicates.
@@ -247,7 +341,7 @@ export class MetaWebhooksService {
         where: { workspaceId: input.workspaceId, metaMessageId: input.mid },
         select: { id: true },
       });
-      if (seen) return;
+      if (seen) return null;
     }
 
     let conv = await this.prisma.conversation.findFirst({
@@ -288,7 +382,7 @@ export class MetaWebhooksService {
     const ts = input.timestamp ? new Date(input.timestamp) : new Date();
     const d = isNaN(ts.getTime()) ? new Date() : ts;
     const t = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    await this.prisma.message.create({
+    const message = await this.prisma.message.create({
       data: {
         workspaceId: input.workspaceId,
         conversationId: conv.id,
@@ -299,5 +393,14 @@ export class MetaWebhooksService {
         metaMessageId: input.mid ?? null,
       },
     });
+    return { conversationId: conv.id, channelId: conv.channelId ?? null, messageId: message.id, at: d };
   }
+}
+
+/** What `appendInboundMessage` stored, for the referral that rode the message. */
+interface StoredMessage {
+  conversationId: string;
+  channelId: string | null;
+  messageId: string;
+  at: Date;
 }

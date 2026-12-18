@@ -229,6 +229,10 @@ describe("SP-15 referral capture", () => {
         ctwaClid: "clid-A",
         provider: p.name.startsWith("zernio") ? "zernio" : "meta",
       });
+      // The attribution object as received: Meta's referral; Zernio's { referral, ad }.
+      const raw = w.prisma.db.adReferral[0].referralRaw;
+      expect(p.name.startsWith("zernio") ? raw.referral : raw).toEqual(refA);
+      if (p.name.startsWith("zernio")) expect(raw.ad).toMatchObject({ adId: refA.source_id, synced: false });
       const conv = w.prisma.db.conversation[0];
       expect(conv.adSourceId).toBe(a.id);
       // The fixed time of message 1, for both providers (not the stored touch's own value).
@@ -408,14 +412,16 @@ describe("SP-15 referral capture", () => {
     expect(w.prisma.db.adSource[0]).toMatchObject({ firstReferredAt: at(2), lastReferredAt: at(9) });
   });
 
-  it("a Zernio referral on a non-WhatsApp account is ignored (ruling 4)", async () => {
-    const w = world({ channel: [channel("IG", { kind: "instagram", externalId: "acc-IG" })] });
-    const evt = zEvent("ig-1", refA);
-    (evt.message as any).platform = "instagram";
-    (evt.account as any) = { accountId: "acc-IG", platform: "instagram" };
+  // Ruling 4 (WhatsApp only) ended with Messenger / Instagram referrals
+  // (messenger-referral.spec.ts); a channel that never carries one is still ignored.
+  it("a Zernio referral on a channel without ad referrals is ignored", async () => {
+    const w = world({ channel: [channel("TG", { kind: "telegram", externalId: "acc-TG" })] });
+    const evt = zEvent("tg-1", refA);
+    (evt.message as any).platform = "telegram";
+    (evt.account as any) = { accountId: "acc-TG", platform: "telegram" };
     await w.zernio.handleEvent(evt);
     expect(w.prisma.db.message).toHaveLength(1);
-    expect(w.prisma.db.adReferral).toHaveLength(0);
+    expect(w.prisma.db.adReferral ?? []).toHaveLength(0);
   });
 
   it("redelivered referral is a no-op (capture called twice for one message)", async () => {

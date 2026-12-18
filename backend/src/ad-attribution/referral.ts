@@ -1,10 +1,20 @@
 /**
- * SP-15: click-to-WhatsApp referral parsing (pure).
+ * SP-15: ad referral parsing (pure).
  *
- * Meta-direct puts the referral on `entry[].changes[].value.messages[].referral`.
- * Zernio forwards it verbatim as `metadata.referral`, next to its own
- * attribution `metadata.ad` (ruling 2: `metadata` is read at the payload root
- * or under `message`; the location is unverified, ruling 13).
+ * WhatsApp (click-to-WhatsApp). Meta-direct puts the referral on
+ * `entry[].changes[].value.messages[].referral`. Zernio forwards it verbatim
+ * as `metadata.referral`, next to its own attribution `metadata.ad` (ruling 2:
+ * `metadata` is read at the payload root or under `message`; the location is
+ * unverified, ruling 13).
+ *
+ * Messenger and Instagram send another object (Meta: `messaging_referrals`
+ * and the Instagram webhook examples):
+ * `{ ref, ad_id, source: "ADS", type: "OPEN_THREAD", ads_context_data: {
+ * ad_title, photo_url, video_url, post_id } }`. It rides the first message of
+ * a new thread (`messaging[].message.referral`; Zernio `metadata.referral`)
+ * or, for a click in an existing thread, arrives alone (`messaging[].referral`;
+ * Zernio `referral.received` with the object at the payload root). Without an
+ * `ad_id` it is an m.me / ig.me link, not an ad, and nothing is captured.
  *
  * Rules (Review Focus 1, "never fake attribution"):
  *  - a field Meta did not send stays null;
@@ -12,6 +22,10 @@
  *    dropped to null, never truncated;
  *  - Zernio's names are used only when `metadata.ad.synced === true`, because
  *    an unsynced `name` is Meta's headline, not an ad name (ruling 3).
+ *
+ * `raw` is the provider's attribution object as received, kept next to the
+ * modelled fields so one we do not read yet is not lost. It follows the same
+ * rule: stored whole or not at all (`rawReferral`).
  */
 
 export const HEADLINE_MAX = 512;
@@ -20,6 +34,8 @@ export const WELCOME_MAX = 4_000;
 export const URL_MAX = 2_048;
 export const CTWA_CLID_MAX = 512;
 export const NAME_MAX = 512;
+/** `referralRaw`: the serialized object's length cap (UTF-16 units). */
+export const RAW_MAX = 16_384;
 /** Meta ad / post ids: digits, sometimes `<page>_<post>`; never free text. */
 const SOURCE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** `ad` | `post`; any other lowercase token is kept verbatim. */
@@ -47,6 +63,11 @@ export interface NormalizedReferral {
   ctwaClid: string | null;
   /** Zernio synced attribution only; null otherwise (Meta never sends names). */
   names: ReferralNames | null;
+  /**
+   * As received: Meta's `referral` object, or Zernio's `{ referral, ad }`.
+   * Null when over RAW_MAX or not storable as JSONB.
+   */
+  raw: Record<string, unknown> | null;
 }
 
 /** Why a present referral was not captured (logged as a key, never the payload). */
@@ -100,12 +121,71 @@ export function creativeLink(ref: Obj): string | null {
   return httpsUrl(ref.image_url) ?? httpsUrl(ref.thumbnail_url);
 }
 
-/** Meta's `referral` object (also Zernio's verbatim `metadata.referral`). */
+/**
+ * A detached copy of a provider object for `AdReferral.referralRaw`, or null.
+ * Whole or nothing: an object over RAW_MAX is dropped, never truncated.
+ * Postgres JSONB refuses `\u0000` inside a string, and a refused insert
+ * would lose the touch itself, so such an object is dropped too.
+ */
+export function rawReferral(v: unknown): Record<string, unknown> | null {
+  if (!isObj(v)) return null;
+  try {
+    const json = JSON.stringify(v);
+    if (json.length > RAW_MAX || json.includes("\\u0000")) return null;
+    const copy: unknown = JSON.parse(json);
+    return isObj(copy) && Object.keys(copy).length > 0 ? copy : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Messenger / Instagram object: none of WhatsApp's `source_*` keys, and one of its own. */
+function isMessengerShape(raw: Obj): boolean {
+  if (raw.source_id !== undefined || raw.source_type !== undefined) return false;
+  return (
+    raw.ad_id !== undefined ||
+    raw.source !== undefined ||
+    raw.type !== undefined ||
+    raw.ref !== undefined ||
+    isObj(raw.ads_context_data)
+  );
+}
+
+/**
+ * Messenger / Instagram. An `ad_id` (or Zernio's own ad id) makes it an ad;
+ * without one it is a link referral and is skipped without a drop key.
+ * Meta sends no body, landing URL or click id here, so those stay null.
+ */
+function parseMessengerObject(
+  raw: Obj,
+  fallback: { sourceId?: string | null },
+): Omit<NormalizedReferral, "names" | "raw"> | null {
+  const sourceId = sourceIdOf(raw.ad_id) ?? fallback.sourceId ?? null;
+  if (!sourceId) return null;
+  const ctx = isObj(raw.ads_context_data) ? raw.ads_context_data : {};
+  const photo = httpsUrl(ctx.photo_url);
+  const video = httpsUrl(ctx.video_url);
+  return {
+    sourceId,
+    sourceType: "ad",
+    headline: capText(ctx.ad_title, HEADLINE_MAX),
+    body: null,
+    mediaType: video ? "video" : photo ? "image" : null,
+    mediaUrl: photo,
+    videoUrl: video,
+    sourceUrl: null,
+    welcomeText: null,
+    ctwaClid: null,
+  };
+}
+
+/** Meta's `referral` object (also Zernio's verbatim `metadata.referral`), in either shape. */
 function parseReferralObject(
   raw: Obj,
   fallback: { sourceId?: string | null; sourceType?: string | null },
   onDrop?: OnDrop,
-): Omit<NormalizedReferral, "names"> | null {
+): Omit<NormalizedReferral, "names" | "raw"> | null {
+  if (isMessengerShape(raw)) return parseMessengerObject(raw, fallback);
   const sourceId = sourceIdOf(raw.source_id) ?? fallback.sourceId ?? null;
   if (!sourceId) {
     onDrop?.("referral_missing_source_id");
@@ -131,25 +211,32 @@ function parseReferralObject(
   };
 }
 
-/** Meta-direct: `messages[].referral`. Null when absent or unusable. */
+/**
+ * Meta-direct: WhatsApp `messages[].referral`, or the Messenger / Instagram
+ * `referral` object. Null when absent, unusable or not an ad.
+ */
 export function parseMetaReferral(raw: unknown, onDrop?: OnDrop): NormalizedReferral | null {
   if (!isObj(raw)) return null;
   const ref = parseReferralObject(raw, {}, onDrop);
-  return ref ? { ...ref, names: null } : null;
+  return ref ? { ...ref, names: null, raw: rawReferral(raw) } : null;
 }
 
-/** The Zernio `metadata` that carries attribution: root first, then `message.metadata`. */
+/**
+ * The Zernio `metadata` that carries attribution: root first, then
+ * `message.metadata`. A `referral.received` event (Messenger / Instagram, no
+ * message) has no such metadata: its referral is at the payload root.
+ */
 export function zernioAttributionMetadata(evt: unknown): Obj | null {
   if (!isObj(evt)) return null;
   const message = isObj(evt.message) ? evt.message : null;
   for (const m of [evt.metadata, message?.metadata]) {
     if (isObj(m) && (isObj(m.referral) || isObj(m.ad))) return m;
   }
-  return null;
+  return isObj(evt.referral) ? { referral: evt.referral } : null;
 }
 
 /**
- * Zernio `message.received` / `conversation.started`. `names` only when
+ * Zernio `message.received` / `conversation.started` / `referral.received`. `names` only when
  * `metadata.ad.synced === true`. `metadata.ad.adId` is the fallback ad id
  * when the verbatim referral has no `source_id`.
  *
@@ -182,5 +269,6 @@ export function parseZernioReferral(evt: unknown, onDrop?: OnDrop): NormalizedRe
     };
     if (n.adName || n.adSetName || n.campaignName || n.adAccountId) names = n;
   }
-  return { ...ref, names };
+  const kept = { ...(isObj(meta.referral) ? { referral: meta.referral } : {}), ...(ad ? { ad } : {}) };
+  return { ...ref, names, raw: rawReferral(kept) };
 }

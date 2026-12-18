@@ -665,6 +665,8 @@ describe("SP-15 per-ad conversation list", () => {
       contactName: "Mine",
       channelId: "ch-1",
       referredAt: t(4),
+      // The referral message's text, of a conversation the viewer may open (none seeded here).
+      messageText: null,
       firstTouch: false,
       status: "human",
       assigneeId: ME,

@@ -234,6 +234,8 @@ export const UNDOCUMENTED_KEY_ROUTES: { reason: string; routes: string[] }[] = [
     reason: "Reports and dashboards are not in the v1 API yet.",
     routes: [
       "GET /ad-sources/overview",
+      "GET /ad-sources/codes",
+      "GET /ad-sources/funnel",
       "GET /ad-sources/:id",
       "GET /dashboard/summary",
       "GET /insights/support",

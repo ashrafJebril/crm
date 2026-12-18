@@ -83,6 +83,10 @@ export const ADS_ERROR_COPY: Record<string, CopyFn> = {
     en: "Choose a date range of at most 366 days, with the start before the end.",
     ar: "اختر نطاق تواريخ لا يتجاوز 366 يومًا، يبدأ قبل نهايته.",
   }),
+  "ads.codes_invalid": () => ({
+    en: "Use up to 20 codes of 2 to 20 letters, digits or hyphens, separated by commas.",
+    ar: "استخدم حتى 20 رمزًا، كل رمز من 2 إلى 20 حرفًا لاتينيًا أو رقمًا أو شرطة، مفصولة بفواصل.",
+  }),
 };
 
 /** The OAuth callback's `code=` keys (plain, not `meta_ads.*`). */

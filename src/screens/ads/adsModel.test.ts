@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 import { makeTx } from "@/lib/tx";
 import type { AdSourceChip, AdsOverview, MetaAdsConnectionDto } from "@/lib/types";
 import {
+  AD_CODES_MAX,
   adLabel,
   adLabelText,
+  channelCounts,
+  codesQueryString,
+  funnelShare,
+  parseCodesInput,
   clearOauthReturn,
   connectionView,
   cooldownSeconds,
@@ -217,6 +222,39 @@ describe("ad label falls back from name to headline to id", () => {
     ]) {
       expect(adLabelText(adLabel(c, en)).trim().length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("message codes: the typed list becomes the request", () => {
+  it("splits on commas and whitespace, keeps the first spelling, drops repeats", () => {
+    expect(parseCodesInput("K1, k2  K3,,k1\nPROMO-5")).toEqual(["K1", "k2", "K3", "PROMO-5"]);
+    expect(parseCodesInput("")).toEqual([]);
+    expect(parseCodesInput(null)).toEqual([]);
+    expect(parseCodesInput(" , ")).toEqual([]);
+  });
+
+  it("is null for what the server would refuse", () => {
+    for (const bad of ["K", "K_1", "50%", "-K1", "a".repeat(21), "كود"]) expect({ bad, v: parseCodesInput(bad) }).toEqual({ bad, v: null });
+    const many = Array.from({ length: AD_CODES_MAX + 1 }, (_, i) => `K${i + 10}`);
+    expect(parseCodesInput(many.join(","))).toBeNull();
+    expect(parseCodesInput(many.slice(1).join(","))).toHaveLength(AD_CODES_MAX);
+  });
+
+  it("a funnel count's share is of the row's conversations, and absent without any", () => {
+    expect(funnelShare(2, 5)).toBe("40%");
+    expect(funnelShare(0, 5)).toBe("0%");
+    expect(funnelShare(5, 5)).toBe("100%");
+    expect(funnelShare(1, 3)).toBe("33%");
+    expect(funnelShare(0, 0)).toBeNull();
+  });
+
+  it("builds the query and orders channels by count", () => {
+    expect(codesQueryString({ from: "2026-11-01", to: "2026-11-30" }, ["K1", "PROMO-5"])).toBe("from=2026-11-01&to=2026-11-30&codes=K1%2CPROMO-5");
+    expect(channelCounts({ instagram: 2, whatsapp: 5, facebook: 2, telegram: 0 })).toEqual([
+      ["whatsapp", 5],
+      ["facebook", 2],
+      ["instagram", 2],
+    ]);
   });
 });
 
