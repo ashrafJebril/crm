@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { allowedParentOrigins, authScreen, isAllowedParent, isEmbedded, markEmbedded, notifyOpenerConnected, parseInbound, postToParent, shouldConsumeTiremallSso } from "./embed";
+import { allowedParentOrigins, authScreen, bookingPhone, bookingRequest, isAllowedParent, isEmbedded, markEmbedded, notifyOpenerConnected, parseInbound, postToParent, shouldConsumeTiremallSso } from "./embed";
 
 const parent = {};
 const A = ["https://a.com"];
@@ -266,5 +266,26 @@ describe("shouldConsumeTiremallSso", () => {
   it("ignored without ?embed=1", () => {
     expect(shouldConsumeTiremallSso("", { parent: parentWin } as unknown as Window)).toBe(false);
     expect(shouldConsumeTiremallSso("?embed=0", { parent: parentWin } as unknown as Window)).toBe(false);
+  });
+});
+
+describe("bookingRequest (New POS booking)", () => {
+  it("sends the channel, a real phone and the name", () => {
+    expect(bookingRequest("whatsapp", { name: "  Zaid Ali ", phone: "+964 770 000 0001" })).toEqual({
+      type: "kewy:book",
+      channel: "whatsapp",
+      phone: "+9647700000001",
+      name: "Zaid Ali",
+    });
+  });
+  it("leaves out what is not a phone (a handle, an id), and copes with no contact", () => {
+    expect(bookingPhone("@zaid.ali")).toBe("");
+    expect(bookingPhone("ig:178414")).toBe("");
+    expect(bookingPhone("12")).toBe("");
+    expect(bookingPhone("0770-000-0001")).toBe("07700000001");
+    expect(bookingRequest("instagram", null)).toEqual({ type: "kewy:book", channel: "instagram", phone: "", name: "" });
+  });
+  it("cuts a long name to the booking screen's 50 characters", () => {
+    expect(bookingRequest("facebook", { name: "x".repeat(80) }).name).toHaveLength(50);
   });
 });

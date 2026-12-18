@@ -7,7 +7,36 @@ export const EMBED_KEY = "aram.embed.v1";
 export type EmbedOutbound =
   | { type: "kewy:ready" }
   | { type: "kewy:route"; route: string }
-  | { type: "kewy:sso-failed" };
+  | { type: "kewy:sso-failed" }
+  | BookingRequest;
+
+/**
+ * "New POS booking" from a conversation: Tiremall opens its POS booking
+ * screen for this customer, and the booking keeps the conversation's
+ * channel. Only what the booking needs: the phone (when the contact has a
+ * real one), the name and the channel.
+ */
+export type BookingRequest = { type: "kewy:book"; channel: string; phone: string; name: string };
+
+/** A phone the booking screen can look up; anything else (a social handle, an id) is left out. */
+export function bookingPhone(raw: string | null | undefined): string {
+  const s = (raw ?? "").trim();
+  if (!/^\+?[\d\s()-]{7,24}$/.test(s)) return "";
+  const digits = s.replace(/[\s()-]/g, "");
+  return /^\+?\d{7,15}$/.test(digits) ? digits : "";
+}
+
+export function bookingRequest(
+  channel: string,
+  contact: { name?: string | null; phone?: string | null } | null | undefined,
+): BookingRequest {
+  return {
+    type: "kewy:book",
+    channel,
+    phone: bookingPhone(contact?.phone),
+    name: (contact?.name ?? "").trim().slice(0, 50),
+  };
+}
 
 export type EmbedInbound =
   | { type: "kewy:navigate"; route: string }

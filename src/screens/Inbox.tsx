@@ -48,6 +48,7 @@ import {
 import { ConversationTicketsPill } from "./inbox/ConversationTicketsPill";
 import { ConversationAiToggle } from "./inbox/ConversationAiToggle";
 import { ConversationActions, isLiveThreadId } from "./inbox/ConversationActions";
+import { bookingRequest, isEmbedded, postToParent } from "@/embed/embed";
 import {
   activeFilterCount, type InboxView, EMPTY_FILTER, matchesFilter, sortConversations, keepAt, numberTabs, type NumberTab,
   type FilterCtx, type InboxFilter, type InboxSort,
@@ -1670,6 +1671,17 @@ function ConversationPane({
             {tx("Convert to ticket", "إلى تذكرة")}
           </button>
           {followUpFor && <FollowUpButton contactId={followUpFor} tx={tx} />}
+          {isEmbedded() && (
+            // Inside the Tiremall admin: its POS booking screen opens for this
+            // customer, and the booking keeps this conversation's channel.
+            <button
+              className="btn"
+              onClick={() => postToParent(bookingRequest(conv.channel, contact))}
+              title={tx("Open the POS booking screen for this customer", "فتح شاشة حجز نقاط البيع لهذا العميل")}
+            >
+              {tx("New POS booking", "حجز جديد في نقاط البيع")}
+            </button>
+          )}
           <ConversationTicketsPill
             conversationId={conv.id}
             lang={lang}
