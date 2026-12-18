@@ -1,5 +1,6 @@
 /**
- * SP-15: click-to-WhatsApp referral parsing (pure).
+ * SP-15: click-to-WhatsApp referral parsing (pure); click-to-Messenger and
+ * click-to-Instagram-Direct referrals are parsed by `parseDmReferral` below.
  *
  * Meta-direct puts the referral on `entry[].changes[].value.messages[].referral`.
  * Zernio forwards it verbatim as `metadata.referral`, next to its own
@@ -171,16 +172,82 @@ export function parseZernioReferral(evt: unknown, onDrop?: OnDrop): NormalizedRe
   // it is an "ad"; a referral's own source_type always wins.
   const ref = parseReferralObject(raw, { sourceId: adId, sourceType: adId ? "ad" : null }, onDrop);
   if (!ref) return null;
-  let names: ReferralNames | null = null;
-  // Names describe Zernio's ad; never attach them to a different referral ad.
-  if (ad && ad.synced === true && (!adId || adId === ref.sourceId)) {
-    const n: ReferralNames = {
-      adName: capText(ad.name, NAME_MAX),
-      adSetName: capText(ad.adSetName, NAME_MAX),
-      campaignName: capText(ad.campaignName, NAME_MAX),
-      adAccountId: adAccountIdOf(ad.adAccountId),
-    };
-    if (n.adName || n.adSetName || n.campaignName || n.adAccountId) names = n;
+  return { ...ref, names: zernioNames(ad, adId, ref.sourceId) };
+}
+
+/**
+ * Zernio's synced names for the referral's ad, or null. Names describe
+ * Zernio's ad, so they are never attached to a different referral ad.
+ */
+function zernioNames(ad: Obj | null, adId: string | null, sourceId: string): ReferralNames | null {
+  if (!ad || ad.synced !== true || (adId && adId !== sourceId)) return null;
+  const n: ReferralNames = {
+    adName: capText(ad.name, NAME_MAX),
+    adSetName: capText(ad.adSetName, NAME_MAX),
+    campaignName: capText(ad.campaignName, NAME_MAX),
+    adAccountId: adAccountIdOf(ad.adAccountId),
+  };
+  return n.adName || n.adSetName || n.campaignName || n.adAccountId ? n : null;
+}
+
+/**
+ * Click-to-Messenger / click-to-Instagram-Direct referral (pure).
+ *
+ * Meta puts it on `entry[].messaging[].message.referral`; Zernio forwards the
+ * same object verbatim as `metadata.referral` on `message.received`. Its shape
+ * is not the CTWA one: `{source: "ADS", type: "OPEN_THREAD", ref, ad_id,
+ * ads_context_data: {ad_title, photo_url, video_url, post_id}}`, with no
+ * `source_id` / `source_type` / `ctwa_clid`.
+ *
+ * Same rules as CTWA ("never fake attribution"):
+ *  - only an ad click counts: a `source` other than `ADS` (an m.me / ig.me
+ *    link, a shortlink) is not an ad and captures nothing;
+ *  - the ad id is `ad_id`; without it, `ads_context_data.post_id` is kept as
+ *    a "post" source (Zernio documents `ad_id` for Messenger only, so an
+ *    Instagram click may carry only the post); with neither it is dropped;
+ *  - `photo_url` is the only still image (the creative to show and re-host);
+ *    `video_url` is a video and is never shown as an image;
+ *  - `referer_uri` is where the click happened, not the ad, so it is not stored.
+ */
+export function parseDmReferral(raw: unknown, onDrop?: OnDrop): NormalizedReferral | null {
+  if (!isObj(raw)) return null;
+  if (raw.source !== undefined && raw.source !== "ADS") return null;
+  const ctx = isObj(raw.ads_context_data) ? raw.ads_context_data : {};
+  const adId = sourceIdOf(raw.ad_id);
+  const postId = adId ? null : sourceIdOf(ctx.post_id);
+  if (!adId && !postId) {
+    onDrop?.("referral_missing_source_id");
+    return null;
   }
-  return { ...ref, names };
+  const mediaUrl = httpsUrl(ctx.photo_url);
+  const videoUrl = httpsUrl(ctx.video_url);
+  return {
+    sourceId: (adId ?? postId)!,
+    sourceType: adId ? "ad" : "post",
+    headline: capText(ctx.ad_title, HEADLINE_MAX),
+    body: null,
+    mediaType: videoUrl ? "video" : mediaUrl ? "image" : null,
+    mediaUrl,
+    videoUrl,
+    sourceUrl: null,
+    welcomeText: null,
+    ctwaClid: null,
+    names: null,
+  };
+}
+
+/**
+ * Zernio `message.received` on a Messenger / Instagram account: the verbatim
+ * `metadata.referral` in the DM shape (`parseDmReferral`). Zernio's synced
+ * names from `metadata.ad` are attached only when they describe the same ad.
+ * There is no ad-only path here: Zernio documents `metadata.ad` for WhatsApp.
+ */
+export function parseZernioDmReferral(evt: unknown, onDrop?: OnDrop): NormalizedReferral | null {
+  const meta = zernioAttributionMetadata(evt);
+  if (!meta || !isObj(meta.referral)) return null;
+  const ref = parseDmReferral(meta.referral, onDrop);
+  if (!ref) return null;
+  const ad = isObj(meta.ad) ? meta.ad : null;
+  const adId = ad ? sourceIdOf(ad.adId) : null;
+  return { ...ref, names: ref.sourceType === "ad" ? zernioNames(ad, adId, ref.sourceId) : null };
 }

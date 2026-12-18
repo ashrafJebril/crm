@@ -45,7 +45,7 @@ import { channelError } from "../channels/channel-errors";
 import type { Channel } from "@prisma/client";
 import { RecipientTrackerService } from "../campaigns/tracking/recipient-tracker.service";
 import { CampaignReplyAttributor } from "../campaigns/tracking/reply-attributor.service";
-import { AdReferralService } from "../ad-attribution/ad-referral.service";
+import { AdReferralService, isReferralChannel } from "../ad-attribution/ad-referral.service";
 import { zernioReplyParts } from "../campaigns/tracking/inbound-reply";
 import { cardSenders, cardText, hasButtonLine, tapOf, tappedTheirCard } from "./zernio-cards";
 import { HealthCheckTrigger } from "../channels/health/health-check-trigger";
@@ -2980,24 +2980,30 @@ export class ZernioService {
         inboundMessageId: created?.id ?? null,
         at: now,
       });
-      // SP-15: a click-to-WhatsApp referral (WhatsApp only, ruling 4). After
-      // the message row exists; capture never throws (Review Focus 2). Only a
-      // customer event captures: an unmatched `message.sent` also reaches this
-      // path and may lack `direction` (review M4).
+      // SP-15: an ad referral: click-to-WhatsApp, or click-to-Messenger /
+      // click-to-Instagram-Direct (each in its own shape; other channels
+      // capture nothing). After the message row exists; capture never throws
+      // (Review Focus 2). Only a customer event captures: an unmatched
+      // `message.sent` also reaches this path and may lack `direction`
+      // (review M4).
       const eventType = evt.type ?? evt.event;
       if (
-        channel === "whatsapp" &&
+        isReferralChannel(channel) &&
         created?.id &&
         (eventType === "message.received" || eventType === "conversation.started")
       ) {
-        const touch = await this.adReferrals.captureZernio(evt, {
-          workspaceId,
-          channelId,
-          conversationId: conv.id,
-          contactId: contact.id,
-          messageId: created.id,
-          at: now,
-        });
+        const touch = await this.adReferrals.captureZernio(
+          evt,
+          {
+            workspaceId,
+            channelId,
+            conversationId: conv.id,
+            contactId: contact.id,
+            messageId: created.id,
+            at: now,
+          },
+          channel,
+        );
         // The message refresh above went out before capture (delivery is
         // never held for it): refresh again once the chip exists (review M2).
         if (touch?.firstTouch) {

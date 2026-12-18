@@ -216,8 +216,8 @@ export function MetaAdsConnect({ tx, lang, canManage }: { tx: Tx; lang: Lang; ca
         {conn.status === "not_connected" || conn.status === "disconnected" ? (
           <p style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55 }}>
             {tx(
-              "Connect your Meta ad account to see what each click-to-WhatsApp ad spent and what each conversation cost. Without it, spend shows as Unknown.",
-              "اربط حسابك الإعلاني في Meta لترى ما أنفقه كل إعلان نقر للمراسلة على واتساب وتكلفة كل محادثة. بدونه يظهر الإنفاق غير معروف.",
+              "Connect your Meta ad account to see what each click-to-message ad spent and what each conversation cost. Without it, spend shows as Unknown.",
+              "اربط حسابك الإعلاني في Meta لترى ما أنفقه كل إعلان نقر للمراسلة وتكلفة كل محادثة. بدونه يظهر الإنفاق غير معروف.",
             )}
           </p>
         ) : (

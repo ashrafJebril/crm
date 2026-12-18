@@ -2,7 +2,14 @@ import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import type { AdSource } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { MediaService } from "../media/media.service";
-import { parseMetaReferral, parseZernioReferral, type NormalizedReferral, type ReferralDropKey } from "./referral";
+import {
+  parseDmReferral,
+  parseMetaReferral,
+  parseZernioDmReferral,
+  parseZernioReferral,
+  type NormalizedReferral,
+  type ReferralDropKey,
+} from "./referral";
 import { makeFetchCreative, rehostCreative, type FetchCreative, type RehostResult } from "./creative-rehost";
 
 /** DI token for the creative fetcher (specs and Task 4 inject a stub). */
@@ -44,6 +51,10 @@ const CREATIVE = ["headline", "body", "mediaType", "sourceUrl", "welcomeText"] a
 const SOURCE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 type Db = Pick<PrismaService, "adSource">;
+
+/** The channels whose inbound messages can carry an ad referral. */
+const REFERRAL_CHANNELS = new Set(["whatsapp", "facebook", "instagram"]);
+export const isReferralChannel = (channel: string): boolean => REFERRAL_CHANNELS.has(channel);
 
 const isUnique = (e: unknown) => (e as { code?: string })?.code === "P2002";
 
@@ -102,7 +113,8 @@ export async function upsertAdSourceFromSync(
 }
 
 /**
- * SP-15: stores click-to-WhatsApp referrals (Architecture → Capture).
+ * SP-15: stores click-to-WhatsApp referrals (Architecture → Capture), and
+ * click-to-Messenger / click-to-Instagram-Direct referrals the same way.
  * `capture` runs after the inbound Message row exists and never throws: a
  * failure is logged as a key (no payload, no PII) and the webhook carries on.
  */
@@ -121,11 +133,17 @@ export class AdReferralService {
     this.fetchCreative = fetchCreative ?? makeFetchCreative();
   }
 
-  /** Zernio `message.received` / `conversation.started` (inbound only). Never throws. */
-  async captureZernio(evt: unknown, ctx: CaptureContext): Promise<CaptureResult | null> {
+  /**
+   * Zernio `message.received` / `conversation.started` (inbound only). The
+   * channel picks the referral shape: CTWA on WhatsApp, the DM shape on
+   * Messenger / Instagram; any other channel captures nothing. Never throws.
+   */
+  async captureZernio(evt: unknown, ctx: CaptureContext, channel = "whatsapp"): Promise<CaptureResult | null> {
+    if (!isReferralChannel(channel)) return null;
     let referral: NormalizedReferral | null = null;
     try {
-      referral = parseZernioReferral(evt, (k) => this.dropped(k, "zernio"));
+      const onDrop = (k: ReferralDropKey) => this.dropped(k, "zernio");
+      referral = channel === "whatsapp" ? parseZernioReferral(evt, onDrop) : parseZernioDmReferral(evt, onDrop);
     } catch {
       this.log.warn("referral_parse_failed provider=zernio");
     }
@@ -138,6 +156,18 @@ export class AdReferralService {
     let referral: NormalizedReferral | null = null;
     try {
       referral = parseMetaReferral(raw, (k) => this.dropped(k, "meta"));
+    } catch {
+      this.log.warn("referral_parse_failed provider=meta");
+    }
+    return referral ? this.capture({ ...ctx, provider: "meta", referral }) : null;
+  }
+
+  /** Meta-direct Messenger / Instagram `messaging[].message.referral`. Never throws. */
+  async captureMetaDm(raw: unknown, ctx: CaptureContext): Promise<CaptureResult | null> {
+    if (raw === undefined || raw === null) return null;
+    let referral: NormalizedReferral | null = null;
+    try {
+      referral = parseDmReferral(raw, (k) => this.dropped(k, "meta"));
     } catch {
       this.log.warn("referral_parse_failed provider=meta");
     }
