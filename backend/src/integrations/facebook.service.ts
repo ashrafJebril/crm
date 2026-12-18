@@ -236,6 +236,7 @@ export class FacebookService {
     const subscribedFields = [
       "messages",
       "messaging_postbacks",
+      "messaging_referrals",
       "messaging_handovers",
       "message_deliveries",
       "message_reads",
@@ -269,6 +270,7 @@ export class FacebookService {
     const subscribedFields = [
       "messages",
       "messaging_postbacks",
+      "messaging_referrals",
       "messaging_handovers",
       "message_deliveries",
       "message_reads",

@@ -1,5 +1,6 @@
 import { aiOnForNewConversation } from "../agent/answer-all";
-import { BadRequestException, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, Optional } from "@nestjs/common";
+import { AdReferralService } from "../ad-attribution/ad-referral.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeService } from "../realtime/realtime.service";
 
@@ -20,6 +21,8 @@ interface PageMessagingEvent {
     text?: string;
     is_echo?: boolean;
     attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+    /** Click-to-Messenger ad referral (Meta sends it on the message the click opened). */
+    referral?: unknown;
   };
 }
 
@@ -31,6 +34,8 @@ interface IgMessagingEvent {
     mid: string;
     text?: string;
     is_echo?: boolean;
+    /** Click-to-Instagram-Direct ad referral. */
+    referral?: unknown;
   };
 }
 
@@ -39,6 +44,13 @@ interface WebhookEntry {
   time?: number;
   messaging?: Array<PageMessagingEvent | IgMessagingEvent>;
   changes?: Array<{ field?: string; value?: unknown }>;
+}
+
+/** The message row a webhook event created. */
+interface StoredInbound {
+  conversationId: string;
+  messageId: string;
+  at: Date;
 }
 
 interface WebhookPayload {
@@ -52,6 +64,7 @@ export class MetaWebhooksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
+    @Optional() private readonly adReferrals?: AdReferralService,
   ) {}
 
   /** Meta's GET handshake. Mode must be "subscribe" and the verify_token must
@@ -174,7 +187,7 @@ export class MetaWebhooksService {
     });
 
     const body = evt.message.text ?? "[attachment]";
-    await this.appendInboundMessage({
+    const stored = await this.appendInboundMessage({
       workspaceId,
       contactId: contact.id,
       channel: "facebook",
@@ -182,6 +195,7 @@ export class MetaWebhooksService {
       timestamp: evt.timestamp,
       mid: evt.message.mid,
     });
+    await this.captureReferral(workspaceId, contact.id, stored, evt.message.referral);
     this.realtime.emitToWorkspace(workspaceId, "inbox.activity", {
       channel: "facebook",
     });
@@ -218,7 +232,7 @@ export class MetaWebhooksService {
     });
 
     const body = evt.message.text ?? "[attachment]";
-    await this.appendInboundMessage({
+    const stored = await this.appendInboundMessage({
       workspaceId,
       contactId: contact.id,
       channel: "instagram",
@@ -226,11 +240,39 @@ export class MetaWebhooksService {
       timestamp: evt.timestamp,
       mid: evt.message.mid,
     });
+    await this.captureReferral(workspaceId, contact.id, stored, evt.message.referral);
     this.realtime.emitToWorkspace(workspaceId, "inbox.activity", {
       channel: "instagram",
     });
   }
 
+  /**
+   * SP-15: a click-to-Messenger / click-to-Instagram-Direct ad referral on the
+   * message just stored. A redelivered `mid` stores nothing and captures
+   * nothing. Capture never throws into the webhook.
+   */
+  private async captureReferral(
+    workspaceId: string,
+    contactId: string,
+    stored: StoredInbound | null,
+    referral: unknown,
+  ): Promise<void> {
+    if (!stored || referral === undefined || referral === null || !this.adReferrals) return;
+    const touch = await this.adReferrals.captureMetaDm(referral, {
+      workspaceId,
+      channelId: null,
+      conversationId: stored.conversationId,
+      contactId,
+      messageId: stored.messageId,
+      at: stored.at,
+    });
+    // The inbox refresh went out before capture: refresh again once the chip exists.
+    if (touch?.firstTouch) {
+      this.realtime.emitToWorkspace(workspaceId, "inbox.activity", { conversationId: stored.conversationId });
+    }
+  }
+
+  /** Stores an inbound message; null when the same `mid` is already stored. */
   private async appendInboundMessage(input: {
     workspaceId: string;
     contactId: string;
@@ -238,7 +280,7 @@ export class MetaWebhooksService {
     body: string;
     timestamp?: number;
     mid?: string;
-  }) {
+  }): Promise<StoredInbound | null> {
     // Idempotency: Meta redelivers webhooks on any non-200/timeout, so the same
     // `mid` can arrive repeatedly. Skip if we've already stored it — otherwise
     // the unread counter double-counts and the thread shows duplicates.
@@ -247,7 +289,7 @@ export class MetaWebhooksService {
         where: { workspaceId: input.workspaceId, metaMessageId: input.mid },
         select: { id: true },
       });
-      if (seen) return;
+      if (seen) return null;
     }
 
     let conv = await this.prisma.conversation.findFirst({
@@ -288,7 +330,7 @@ export class MetaWebhooksService {
     const ts = input.timestamp ? new Date(input.timestamp) : new Date();
     const d = isNaN(ts.getTime()) ? new Date() : ts;
     const t = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    await this.prisma.message.create({
+    const msg = await this.prisma.message.create({
       data: {
         workspaceId: input.workspaceId,
         conversationId: conv.id,
@@ -299,5 +341,6 @@ export class MetaWebhooksService {
         metaMessageId: input.mid ?? null,
       },
     });
+    return { conversationId: conv.id, messageId: msg.id, at: d };
   }
 }

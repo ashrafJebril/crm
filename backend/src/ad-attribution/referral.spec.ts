@@ -4,7 +4,9 @@ import {
   URL_MAX,
   adAccountIdOf,
   creativeLink,
+  parseDmReferral,
   parseMetaReferral,
+  parseZernioDmReferral,
   parseZernioReferral,
 } from "./referral";
 
@@ -136,6 +138,92 @@ describe("parseZernioReferral", () => {
   it("names of a different ad are never attached", () => {
     const r = parseZernioReferral({ metadata: { referral: META, ad: ad({ synced: true, adId: "999" }) } });
     expect(r?.names).toBeNull();
+  });
+});
+
+/** Meta's click-to-Messenger example shape (also Zernio's verbatim `metadata.referral`). */
+const DM = {
+  ref: "spring",
+  ad_id: "23850000000000001",
+  source: "ADS",
+  type: "OPEN_THREAD",
+  referer_uri: "https://m.facebook.com/somewhere",
+  ads_context_data: {
+    ad_title: "Red Luxury abaya",
+    photo_url: "https://scontent.xx.fbcdn.net/v/red.jpg?oh=1",
+    post_id: "1000000000_2000000000",
+  },
+};
+
+describe("parseDmReferral", () => {
+  it("maps the Messenger shape: ad_id, ad_title and photo_url, nothing invented", () => {
+    expect(parseDmReferral(DM)).toEqual({
+      sourceId: "23850000000000001",
+      sourceType: "ad",
+      headline: "Red Luxury abaya",
+      body: null,
+      mediaType: "image",
+      mediaUrl: DM.ads_context_data.photo_url,
+      videoUrl: null,
+      sourceUrl: null,
+      welcomeText: null,
+      ctwaClid: null,
+      names: null,
+    });
+  });
+
+  it("a video ad keeps its video link and never shows the video as the image", () => {
+    const r = parseDmReferral({ ...DM, ads_context_data: { ad_title: "V", video_url: "https://video.xx.fbcdn.net/v.mp4" } });
+    expect(r).toMatchObject({ mediaType: "video", mediaUrl: null, videoUrl: "https://video.xx.fbcdn.net/v.mp4" });
+  });
+
+  it("without ad_id, the ad's post id is kept as a post source", () => {
+    expect(parseDmReferral({ ...DM, ad_id: undefined })).toMatchObject({ sourceId: "1000000000_2000000000", sourceType: "post" });
+  });
+
+  it("with neither ad_id nor post_id it is dropped with a key", () => {
+    const keys: string[] = [];
+    expect(parseDmReferral({ source: "ADS", type: "OPEN_THREAD", ads_context_data: { ad_title: "x" } }, (k) => keys.push(k))).toBeNull();
+    expect(keys).toEqual(["referral_missing_source_id"]);
+  });
+
+  it("an m.me / ig.me link or shortlink is not an ad", () => {
+    expect(parseDmReferral({ ...DM, source: "SHORTLINK" })).toBeNull();
+    expect(parseDmReferral({ ...DM, source: "IGME-SOURCE-LINK" })).toBeNull();
+    expect(parseDmReferral(undefined)).toBeNull();
+    expect(parseDmReferral("x")).toBeNull();
+  });
+
+  it("drops junk ids, over-long titles and non-https links to null", () => {
+    expect(parseDmReferral({ ...DM, ad_id: "1; DROP", ads_context_data: {} })).toBeNull();
+    const r = parseDmReferral({
+      ...DM,
+      ads_context_data: { ad_title: "t".repeat(HEADLINE_MAX + 1), photo_url: "http://x.fbcdn.net/a.jpg", video_url: 7 },
+    });
+    expect(r).toMatchObject({ headline: null, mediaUrl: null, videoUrl: null, mediaType: null });
+  });
+
+  it("a CTWA-shaped referral is not a DM referral", () => {
+    expect(parseDmReferral(META)).toBeNull();
+  });
+});
+
+describe("parseZernioDmReferral", () => {
+  it("reads metadata.referral at the root or under message", () => {
+    expect(parseZernioDmReferral({ metadata: { referral: DM } })?.sourceId).toBe(DM.ad_id);
+    expect(parseZernioDmReferral({ message: { metadata: { referral: DM } } })?.sourceId).toBe(DM.ad_id);
+    expect(parseZernioDmReferral({ metadata: { quickReply: "x" } })).toBeNull();
+  });
+
+  it("has no ad-only path", () => {
+    expect(parseZernioDmReferral({ event: "conversation.started", metadata: { ad: { adId: DM.ad_id, synced: true, name: "n" } } })).toBeNull();
+  });
+
+  it("takes Zernio's synced names only for the same ad", () => {
+    const named = parseZernioDmReferral({ metadata: { referral: DM, ad: { adId: DM.ad_id, synced: true, name: "Red Luxury" } } });
+    expect(named?.names).toMatchObject({ adName: "Red Luxury" });
+    expect(parseZernioDmReferral({ metadata: { referral: DM, ad: { adId: "999", synced: true, name: "Other" } } })?.names).toBeNull();
+    expect(parseZernioDmReferral({ metadata: { referral: DM, ad: { adId: DM.ad_id, synced: false, name: "Headline" } } })?.names).toBeNull();
   });
 });
 
