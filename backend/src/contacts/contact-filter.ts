@@ -24,6 +24,8 @@ export interface ContactListFilter {
   optOut?: boolean;
   notALead?: boolean;
   fields?: ContactFieldFilter[];
+  /** respond.io parity: blocked contacts — only | exclude | include (default include). */
+  blocked?: "only" | "exclude" | "include";
 }
 
 const OPS: FieldOp[] = ["eq", "contains", "gt", "lt", "set", "unset"];
@@ -140,6 +142,13 @@ export function parseContactFilter(raw: Record<string, unknown> | undefined | nu
   if (notALead !== undefined) f.notALead = notALead;
   const fields = fieldFilters(r.fields);
   if (fields) f.fields = fields;
+  const blocked = str(r.blocked);
+  if (blocked) {
+    if (blocked !== "only" && blocked !== "exclude" && blocked !== "include") {
+      throw new BadRequestException("blocked must be only, exclude or include");
+    }
+    if (blocked !== "include") f.blocked = blocked;
+  }
   return f;
 }
 
@@ -191,6 +200,8 @@ export async function buildContactWhere(
   if (f.pipelineId) and.push(pipelineStageWhere(workspaceId, { pipelineId: f.pipelineId, stageId: f.stageId }, "in"));
   if (f.optOut !== undefined) where.marketingOptOut = f.optOut;
   if (f.notALead !== undefined) where.notALead = f.notALead;
+  if (f.blocked === "only") where.blockedAt = { not: null };
+  else if (f.blocked === "exclude") where.blockedAt = null;
 
   if (f.fields?.length) {
     const ids = [...new Set(f.fields.map((x) => x.defId))];

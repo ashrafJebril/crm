@@ -1,4 +1,5 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
+import { LifecycleStagesService } from "../lifecycle-stages/lifecycle-stages.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { MediaService } from "../media/media.service";
 import { TagsService } from "../tags/tags.module";
@@ -89,6 +90,8 @@ export class ImportRunnerService {
     private readonly bulk: ContactsBulkService,
     private readonly outbound: MarketingOutboundService,
     private readonly notifications: NotificationsService,
+    // respond.io parity: lifecycle values resolve to workspace stages and write history (actor "import").
+    @Optional() private readonly lifecycle?: LifecycleStagesService,
   ) {}
 
   /** Start (or resume) a job in the background; never throws. */
@@ -319,6 +322,28 @@ export class ImportRunnerService {
     const customRows: { defId: string; contactId: string; value: unknown }[] = [];
     const baseTags = options.tags ?? [];
 
+    // Lifecycle values map to the workspace's stage keys (key, legacy "Lead" or
+    // the stage name); an unknown value falls back to the default stage for a
+    // new contact and leaves an existing contact's stage alone.
+    let stageOf = (raw: string | null): string | null => raw;
+    let fallbackStage = "lead";
+    const storedStage = new Map<string, string>();
+    if (this.lifecycle) {
+      const raws = [...plan.news, ...plan.updates].map((x) => x.rec.lifecycle).filter((v): v is string => !!v);
+      const resolved = await this.lifecycle.resolveMany(ws, raws);
+      fallbackStage = (await this.lifecycle.defaultStageKey(ws)) ?? "lead";
+      stageOf = (raw) => (raw ? (resolved.get(raw) ?? null) : null);
+      const lcUpdates = plan.updates.filter((u) => stageOf(u.rec.lifecycle));
+      if (lcUpdates.length) {
+        const rows = (await this.prisma.contact.findMany({
+          where: { workspaceId: ws, id: { in: lcUpdates.map((u) => u.id) } },
+          select: { id: true, lifecycle: true },
+        })) as { id: string; lifecycle: string }[];
+        for (const r of rows ?? []) storedStage.set(r.id, r.lifecycle);
+      }
+    }
+    const lifecycleChanges: { contactId: string; from: string | null; to: string | null }[] = [];
+
     if (plan.news.length) {
       await this.prisma.contact.createMany({
         data: plan.news.map(({ id, rec }) => ({
@@ -330,7 +355,7 @@ export class ImportRunnerService {
           phone: rec.phone,
           email: rec.email,
           industry: rec.industry ?? "",
-          lifecycle: rec.lifecycle ?? "lead",
+          lifecycle: (this.lifecycle ? stageOf(rec.lifecycle) : rec.lifecycle) ?? fallbackStage,
           source: rec.source ?? "Import",
           value: rec.value,
           lastSeen: "just now",
@@ -339,6 +364,11 @@ export class ImportRunnerService {
         })),
         skipDuplicates: true,
       });
+      if (this.lifecycle) {
+        for (const { id, rec } of plan.news) {
+          lifecycleChanges.push({ contactId: id, from: null, to: stageOf(rec.lifecycle) ?? fallbackStage });
+        }
+      }
     }
     const createdHere = [...plan.news, ...plan.resumed];
     for (const { id, rec } of createdHere) {
@@ -348,11 +378,22 @@ export class ImportRunnerService {
 
     const updateOps = plan.updates.map((u) => {
       tagSets.push({ id: u.id, tags: [...baseTags, ...u.rec.tags] });
-      return this.prisma.contact.update({ where: { id: u.id }, data: updateData(u.rec, u.stored, ctx.mapping) });
+      let rec = u.rec;
+      if (this.lifecycle) {
+        const to = stageOf(u.rec.lifecycle);
+        const from = storedStage.get(u.id) || null;
+        rec = { ...u.rec, lifecycle: to && to !== from ? to : null };
+        if (to && to !== from) lifecycleChanges.push({ contactId: u.id, from, to });
+      }
+      return this.prisma.contact.update({ where: { id: u.id }, data: updateData(rec, u.stored, ctx.mapping) });
     });
     // Matched-but-unchanged contacts still get the job's tags and group.
     for (const u of plan.unchanged) tagSets.push({ id: u.id, tags: baseTags });
     if (updateOps.length) await this.prisma.$transaction(updateOps);
+    // History only: imports never fire the lifecycle_updated workflow trigger.
+    if (this.lifecycle && lifecycleChanges.length) {
+      await this.lifecycle.recordBulkChanges(ws, lifecycleChanges, { type: "import" });
+    }
 
     const overwrite = new Map<string, string[]>();
     for (const u of plan.updates) {
@@ -384,7 +425,8 @@ export class ImportRunnerService {
       g.ids.push(t.id);
       bySet.set(key, g);
     }
-    for (const g of bySet.values()) await this.tags.assign(ws, { contactIds: g.ids, add: g.tags });
+    // Imports never start automation: no contact_tag_updated triggers.
+    for (const g of bySet.values()) await this.tags.assign(ws, { contactIds: g.ids, add: g.tags }, { emitTriggers: false });
 
     const worked = [...createdHere.map((c) => c.id), ...plan.updates.map((u) => u.id)];
     if (options.groupId) {
@@ -404,6 +446,7 @@ export class ImportRunnerService {
           pipelineId: options.pipeline.pipelineId,
           stageId: options.pipeline.stageId,
         }),
+        { emitTriggers: false },
       );
     }
     return groupChanged;

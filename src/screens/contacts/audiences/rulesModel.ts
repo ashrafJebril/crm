@@ -184,9 +184,12 @@ export const fieldLabel = (field: AudienceField, tx: Tx): string => tx(...FIELD_
 /** Custom-field operators allowed for a field type (same as the contacts filter). */
 export function customOpsForType(type: CustomFieldType | undefined): string[] {
   switch (type) {
-    case "text": return ["eq", "contains", "set", "unset"];
+    case "text":
+    case "email":
+    case "url": return ["eq", "contains", "set", "unset"];
     case "number":
-    case "date": return ["eq", "gt", "lt", "set", "unset"];
+    case "date":
+    case "time": return ["eq", "gt", "lt", "set", "unset"];
     default: return ["eq", "set", "unset"];
   }
 }

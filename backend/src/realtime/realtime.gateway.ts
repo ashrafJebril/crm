@@ -1,9 +1,11 @@
 import { looksLikeApiKey } from "../api-keys/api-key-format";
-import { Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import {
   OnGatewayConnection,
   OnGatewayDisconnect,
+  ConnectedSocket,
+  SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
 } from "@nestjs/websockets";
@@ -12,6 +14,7 @@ import { PaymentLockService } from "../billing/payment-lock.service";
 import type { JwtPayload } from "../auth/auth.guard";
 import { PermissionService } from "../permissions/permission.service";
 import { SessionVersionService } from "../auth/session-version.service";
+import { PresenceService } from "./presence.service";
 
 /** Returns the room name a workspace's sockets join. */
 export const workspaceRoom = (workspaceId: string): string =>
@@ -54,6 +57,8 @@ export class RealtimeGateway
     private readonly paymentLock: PaymentLockService,
     private readonly permissions: PermissionService,
     private readonly sessions: SessionVersionService,
+    // respond.io parity: agent presence (absent in hand-built specs).
+    @Optional() private readonly presence?: PresenceService,
   ) {}
 
   private stopListening: (() => void) | null = null;
@@ -64,6 +69,7 @@ export class RealtimeGateway
    *  reconnect through the sv check below). */
   onModuleInit(): void {
     this.stopListening = this.sessions.onBump((userId) => this.disconnectUser(userId));
+    this.presence?.attach((workspaceId, event, payload) => this.server?.to(workspaceRoom(workspaceId)).emit(event, payload));
     this.recheckTimer = setInterval(() => void this.recheckSessions(), SESSION_RECHECK_MS);
     this.recheckTimer.unref?.();
   }
@@ -162,6 +168,7 @@ export class RealtimeGateway
       this.logger.log(
         `connected sub=${payload.sub} ws=${payload.workspaceId} sid=${client.id}`,
       );
+      if (tracksPresence(payload)) void this.presence?.onConnect(payload.sub, client.id);
     } catch {
       client.disconnect();
     }
@@ -173,7 +180,17 @@ export class RealtimeGateway
       this.logger.log(
         `disconnected sub=${user.sub} ws=${user.workspaceId} sid=${client.id}`,
       );
+      if (tracksPresence(user)) void this.presence?.onDisconnect(user.sub, client.id);
     }
+  }
+
+  /** respond.io parity: the web app sends one a minute while the agent is active. */
+  @SubscribeMessage("presence.heartbeat")
+  async handleHeartbeat(@ConnectedSocket() client: Socket): Promise<{ ok: boolean }> {
+    const user = (client.data as { user?: JwtPayload } | undefined)?.user;
+    if (!user || !tracksPresence(user)) return { ok: false };
+    await this.presence?.heartbeat(user.sub);
+    return { ok: true };
   }
 
   private tokenFromAuthHeader(h: string | string[] | undefined): string | null {
@@ -181,4 +198,9 @@ export class RealtimeGateway
     if (!raw || !raw.startsWith("Bearer ")) return null;
     return raw.slice(7);
   }
+}
+
+/** Support sessions (super-admin, impersonation) never show as an agent online. */
+export function tracksPresence(p: Pick<JwtPayload, "isSuperAdmin" | "impersonating">): boolean {
+  return !p.isSuperAdmin && !p.impersonating;
 }

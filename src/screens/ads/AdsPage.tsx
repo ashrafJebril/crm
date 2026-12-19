@@ -29,6 +29,8 @@ import {
   type AdsRange,
 } from "./adsModel";
 import { MetaAdsConnect, useStartOAuth } from "./MetaAdsConnect";
+import { AdsPerformanceTable } from "./AdsPerformanceTable";
+import { overviewPath, revenueText, type AdsLevel, type SalesOverview } from "./adsSales";
 
 /** The range in the hash (`range`, `from`, `to`), kept in sync with hashchange. */
 function useRange(): [AdsRange, (r: AdsRange) => void] {
@@ -240,8 +242,12 @@ function Overview({
   onOpenAd: (id: string) => void;
   onOpenConnection: () => void;
 }) {
-  const q = useFetch<AdsOverview>(`/ad-sources/overview?${rangeQueryString(query)}`);
-  const o = q.data;
+  // respond.io parity: the level switch (campaign / ad set / ad) lives in the hash (`level`).
+  const [levelParam, setLevelParam] = useHashParam("level");
+  const level: AdsLevel = levelParam === "campaign" || levelParam === "adset" ? levelParam : "ad";
+  const q = useFetch<SalesOverview>(overviewPath(rangeQueryString(query), level));
+  const o = q.data as (AdsOverview & SalesOverview) | null;
+  const hasSales = !!o && (o.totals.orders ?? 0) > 0;
   const oauth = useStartOAuth(tx);
   const reason = spendUnknownReason(o?.connection, o?.range);
   const totals = o ? totalsView(o, tx, lang) : null;
@@ -318,7 +324,30 @@ function Overview({
                 <Figure label={tx("Cost per conversation", "التكلفة لكل محادثة")} view={f.cost} />
               </div>
             ))}
+            {o.totals.orders !== undefined && (
+              <div style={{ padding: 14, border: "1px solid var(--line-soft)", borderRadius: 12, background: "var(--bg-1)", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <Figure label={tx("Orders", "الطلبات")}>
+                  <span style={{ fontSize: 24 }}>
+                    <bdi>{new Intl.NumberFormat("en-US").format(o.totals.orders)}</bdi>
+                  </span>
+                </Figure>
+                <Figure label={tx("Revenue", "الإيرادات")}>
+                  <bdi>{revenueText(o.totals.revenue, lang)}</bdi>
+                </Figure>
+              </div>
+            )}
           </section>
+
+          {(o.ads.length > 0 || hasSales) && (
+            <AdsPerformanceTable
+              overview={o}
+              level={level}
+              onLevel={(l) => setLevelParam(l === "ad" ? null : l)}
+              onOpenAd={onOpenAd}
+              tx={tx}
+              lang={lang}
+            />
+          )}
 
           {o.ads.length === 0 ? (
             <div style={{ padding: 32, textAlign: "center", border: "1px dashed var(--line)", borderRadius: 12 }}>

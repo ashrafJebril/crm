@@ -1,12 +1,12 @@
 import type { Tx } from "@/lib/tx";
 import { useFetch } from "@/api/useFetch";
+import type { Template } from "@/lib/types";
 import type {
-  Template,
   WorkflowAskAgentConfig,
   WorkflowSendWhatsappConfig,
   WorkflowSendWhatsappTemplateConfig,
   WorkflowTriggerType,
-} from "@/lib/types";
+} from "../types";
 import { IconAlert } from "@/icons";
 import { VariableMentionField } from "../VariableMentionField";
 import { NO_CONVERSATION_TRIGGERS, renderSample, type WorkflowVariable } from "../stepMeta";
@@ -31,8 +31,8 @@ export function SendWhatsappConfigForm({
           <IconAlert w={14} />
           <span>
             {tx(
-              "This trigger has no conversation to reply in, so a plain message will fail. Use a Send WhatsApp template step instead: it finds the customer's WhatsApp chat and works outside the 24-hour window.",
-              "لا توجد محادثة للرد عليها لهذا المُشغّل، لذا ستفشل الرسالة العادية. استخدم خطوة إرسال قالب واتساب بدلاً منها: فهي تجد محادثة العميل على واتساب وتعمل خارج نافذة 24 ساعة.",
+              "This trigger carries no conversation, so the message goes to the contact's most recent conversation, and fails if they never messaged you or the 24-hour window is closed. A WhatsApp template step works any time.",
+              "هذا المُشغّل لا يحمل محادثة، لذا تُرسل الرسالة إلى آخر محادثة لجهة الاتصال، وتفشل إن لم يراسلك من قبل أو كانت نافذة الـ24 ساعة مغلقة. خطوة قالب واتساب تعمل في أي وقت.",
             )}
           </span>
         </div>

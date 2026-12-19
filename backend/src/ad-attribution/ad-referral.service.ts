@@ -1,7 +1,10 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { EventEmitter2 } from "@nestjs/event-emitter";
 import type { AdSource } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { MediaService } from "../media/media.service";
+import { ConversationEventsService } from "../conversation-events/conversation-events.service";
+import { emitTrigger } from "../parity/parity-triggers";
 import {
   parseDmReferral,
   parseMetaReferral,
@@ -129,6 +132,8 @@ export class AdReferralService {
     private readonly prisma: PrismaService,
     @Optional() private readonly media?: MediaService,
     @Optional() @Inject(CREATIVE_FETCH) fetchCreative?: FetchCreative,
+    @Optional() private readonly timeline?: ConversationEventsService,
+    @Optional() private readonly emitter?: EventEmitter2,
   ) {
     this.fetchCreative = fetchCreative ?? makeFetchCreative();
   }
@@ -263,7 +268,132 @@ export class AdReferralService {
 
     if (!created) await this.moveReferralDates(workspaceId, src.id, at);
     if (!src.mediaId && src.mediaUrl) this.queueRehost(src);
+    await this.afterCapture(input, src);
     return { adSourceId: src.id, firstTouch };
+  }
+
+  /**
+   * respond.io parity, after a stored touch: the contact's first touch (only
+   * while unset) and last touch (never moved backwards), the `ad_referral`
+   * timeline event and the `click_to_chat_ad` workflow trigger. Never throws.
+   */
+  private async afterCapture(input: CaptureInput, src: AdSource): Promise<void> {
+    try {
+      const { workspaceId, contactId, conversationId, at } = input;
+      const ref = await this.prisma.adReferral.findUnique({
+        where: { messageId: input.messageId },
+        select: { id: true, ctwaClid: true, referredAt: true },
+      });
+      if (!ref) return;
+      await this.prisma.contact.updateMany({
+        where: { id: contactId, workspaceId, firstAdReferralId: null },
+        data: { firstAdReferralId: ref.id },
+      });
+      const contact = await this.prisma.contact.findFirst({
+        where: { id: contactId, workspaceId },
+        select: { id: true, name: true, phone: true, email: true, lifecycle: true, lastAdReferralId: true },
+      });
+      if (!contact) return;
+      const prev =
+        contact.lastAdReferralId && contact.lastAdReferralId !== ref.id
+          ? await this.prisma.adReferral.findFirst({
+              where: { id: contact.lastAdReferralId, workspaceId },
+              select: { referredAt: true },
+            })
+          : null;
+      if (!prev || prev.referredAt.getTime() <= at.getTime()) {
+        await this.prisma.contact.updateMany({ where: { id: contactId, workspaceId }, data: { lastAdReferralId: ref.id } });
+      }
+      const conv = await this.prisma.conversation.findFirst({
+        where: { id: conversationId, workspaceId },
+        select: { id: true, channel: true, channelId: true },
+      });
+      const msg = await this.prisma.message.findFirst({ where: { id: input.messageId }, select: { body: true } });
+      const ad = {
+        id: src.sourceId,
+        adSourceId: src.id,
+        name: src.adName ?? null,
+        adsetName: src.adSetName ?? null,
+        campaignName: src.campaignName ?? null,
+        headline: src.headline ?? input.referral.headline ?? null,
+        sourceUrl: src.sourceUrl ?? input.referral.sourceUrl ?? null,
+        ctwaClid: ref.ctwaClid ?? null,
+        channel: conv?.channel ?? null,
+        firstMessage: msg?.body ? msg.body.slice(0, 1000) : null,
+        referredAt: ref.referredAt.toISOString(),
+      };
+      await this.timeline?.record({
+        workspaceId,
+        conversationId,
+        contactId,
+        type: "ad_referral",
+        actor: { type: "contact", id: contactId },
+        data: {
+          adId: ad.id,
+          adSourceId: src.id,
+          adReferralId: ref.id,
+          adName: ad.name,
+          adsetName: ad.adsetName,
+          campaignName: ad.campaignName,
+          headline: ad.headline,
+        },
+      });
+      emitTrigger(this.emitter, workspaceId, "click_to_chat_ad", {
+        contact: { id: contact.id, name: contact.name, phone: contact.phone, email: contact.email, lifecycle: contact.lifecycle },
+        conversation: conv ? { id: conv.id, channel: conv.channel, channelId: conv.channelId } : { id: conversationId },
+        ad,
+      });
+    } catch (e) {
+      const code = (e as { code?: string })?.code ?? (e as Error)?.name ?? "error";
+      this.log.warn(`referral_after_capture_failed code=${String(code).slice(0, 40)}`);
+    }
+  }
+
+  /**
+   * Public entry for other ingestion paths (workstream C: e.g. a Messenger
+   * standalone `messaging[].referral`, once the caller has stored a message
+   * row for it): capture a referral for an already stored inbound message.
+   * `shape` picks the parser — "whatsapp" (Meta `messages[].referral`), "dm"
+   * (Messenger / Instagram `referral`) or "normalized" (already a
+   * NormalizedReferral). The conversation, contact and channel come from the
+   * message. Never throws; null when nothing was captured.
+   */
+  async captureForMessage(input: {
+    workspaceId: string;
+    messageId: string;
+    raw: unknown;
+    shape: "whatsapp" | "dm" | "normalized";
+    provider?: ReferralProvider;
+    at?: Date;
+  }): Promise<CaptureResult | null> {
+    try {
+      const msg = await this.prisma.message.findFirst({
+        where: { id: input.messageId, workspaceId: input.workspaceId },
+        select: { id: true, conversationId: true, createdAt: true },
+      });
+      if (!msg) return null;
+      const conv = await this.prisma.conversation.findFirst({
+        where: { id: msg.conversationId, workspaceId: input.workspaceId },
+        select: { id: true, contactId: true, channelId: true },
+      });
+      if (!conv) return null;
+      const ctx: CaptureContext = {
+        workspaceId: input.workspaceId,
+        channelId: conv.channelId ?? null,
+        conversationId: conv.id,
+        contactId: conv.contactId,
+        messageId: msg.id,
+        at: input.at ?? msg.createdAt ?? new Date(),
+      };
+      if (input.shape === "whatsapp") return await this.captureMeta(input.raw, ctx);
+      if (input.shape === "dm") return await this.captureMetaDm(input.raw, ctx);
+      const referral = input.raw as NormalizedReferral | null;
+      if (!referral?.sourceId || !referral.sourceType) return null;
+      return await this.capture({ ...ctx, provider: input.provider ?? "meta", referral });
+    } catch {
+      this.log.warn("referral_capture_for_message_failed");
+      return null;
+    }
   }
 
   /** Review M2: guarded writes, so concurrent touches never move a date backwards. */

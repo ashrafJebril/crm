@@ -178,3 +178,25 @@ describe("AgentReplyGate", () => {
     expect(String(warn.mock.calls[0][0])).toContain("no reply sent");
   });
 });
+
+describe("respond.io parity: blocked contacts", () => {
+  const { AgentReplyGate: Gate, agentReplyDecision: decide } = jest.requireActual("./agent-reply-gate");
+  it("a blocked contact is never answered (after the stop, before the conversation switch)", () => {
+    const base = { stoppedAt: null, conversation: { aiEnabled: true, aiPausedAt: null }, excluded: false, hoursMode: "always", schedule: null, now: new Date(), tz: "" };
+    expect(decide({ ...base, blocked: true })).toEqual({ reply: false, reason: "blocked" });
+    expect(decide({ ...base, blocked: true, stoppedAt: new Date() })).toEqual({ reply: false, reason: "stopped" });
+    expect(decide({ ...base, blocked: false })).toEqual({ reply: true, reason: "ok" });
+  });
+  it("the gate reads Contact.blockedAt", async () => {
+    const prisma = {
+      agentSettings: { findUnique: jest.fn().mockResolvedValue(null) },
+      workspace: { findUnique: jest.fn().mockResolvedValue({ timezone: "" }) },
+      tag: { findMany: jest.fn().mockResolvedValue([]) },
+      conversation: { findFirst: jest.fn().mockResolvedValue({ aiEnabled: true, aiPausedAt: null }) },
+      contact: { findFirst: jest.fn().mockResolvedValue({ tags: "[]", blockedAt: new Date() }) },
+    };
+    const gate = new Gate(prisma as never);
+    expect(await gate.decide("ws-blocked", { conversationId: "c1", contactId: "k1" })).toEqual({ reply: false, reason: "blocked" });
+    expect(await gate.allows("ws-blocked", { conversationId: "c1", contactId: "k1" }, "l_auto_reply")).toBe(false);
+  });
+});

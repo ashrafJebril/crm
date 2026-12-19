@@ -1,12 +1,15 @@
 // src/screens/workflows/WorkflowsPage.tsx
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useTweaks } from "@/tweaks/context";
 import { makeTx, type Tx } from "@/lib/tx";
 import { useFetch } from "@/api/useFetch";
 import { usePermissions } from "@/auth/usePermissions";
 import { PageHeader } from "@/components/PageHeader";
+import { useToast } from "@/components/Toast";
+import { api } from "@/api/client";
 import { IconPlus } from "@/icons";
-import type { Pipeline, Workflow, WorkflowStepGraph, WorkflowStepType } from "@/lib/types";
+import type { Pipeline } from "@/lib/types";
+import type { Workflow, WorkflowExportDoc, WorkflowStatus, WorkflowStepGraph, WorkflowStepType } from "./types";
 import { WorkflowBuilder, newStepId } from "./WorkflowBuilder";
 import { orderedStepIds } from "./graph";
 import { StepIcon } from "./StepNode";
@@ -15,11 +18,15 @@ import { AUTOMATIC_MESSAGES_HREF, MANAGED_BADGE, isSystemWorkflow, newWorkflowTr
 import "./workflows.css";
 
 const MAX_CHAIN_ICONS = 7;
+/** Same cap the server applies to an imported document. */
+const MAX_IMPORT_BYTES = 400 * 1024;
+
+type StatusFilter = "all" | WorkflowStatus;
 
 type Open =
   | { kind: "existing"; id: string }
   | { kind: "blank" }
-  | { kind: "template"; template: { draft: WorkflowDraft; needsStage: boolean } };
+  | { kind: "template"; template: { draft: WorkflowDraft; needsStage: boolean; setupNote?: string | null; focusStepId?: string | null } };
 
 /** Trigger icon followed by one icon per step, in reading order. */
 function StepChain({ graph, tx }: { graph: WorkflowStepGraph; tx: Tx }) {
@@ -61,8 +68,14 @@ function WorkflowCard({ wf, onOpen, lang }: { wf: Workflow; onOpen: () => void; 
     <button type="button" className="wf-card" onClick={onOpen}>
       <div className="wf-card-top">
         <h3>{wf.name || tx("Untitled workflow", "أتمتة بلا عنوان")}</h3>
-        <span className={`badge ${wf.status === "active" ? "ok" : ""}`.trim()}>
-          {wf.status === "active" ? tx("Active", "نشطة") : system ? tx("Off", "متوقفة") : tx("Draft", "مسودة")}
+        <span className={`badge ${wf.status === "active" ? "ok" : wf.status === "stopped" ? "bad" : ""}`.trim()}>
+          {wf.status === "active"
+            ? tx("Active", "نشطة")
+            : wf.status === "stopped"
+              ? tx("Stopped", "متوقفة")
+              : system
+                ? tx("Off", "متوقفة")
+                : tx("Draft", "مسودة")}
         </span>
       </div>
       {system && <span className="badge accent" style={{ justifySelf: "start" }}>{tx(MANAGED_BADGE[0], MANAGED_BADGE[1])}</span>}
@@ -129,6 +142,39 @@ function WorkflowsPageImpl() {
   const pipelinesQ = useFetch<Pipeline[]>("/pipelines");
   const workflows = data ?? [];
   const [open, setOpen] = useState<Open | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const { toast } = useToast();
+
+  async function importFile(file: File) {
+    if (file.size > MAX_IMPORT_BYTES) {
+      toast(tx("The file is too large (400 KB at most)", "الملف كبير جدًا (400 كيلوبايت كحد أقصى)"), "error");
+      return;
+    }
+    let doc: WorkflowExportDoc;
+    try {
+      doc = JSON.parse(await file.text()) as WorkflowExportDoc;
+    } catch {
+      toast(tx("This file isn't valid JSON", "هذا الملف ليس JSON صالحًا"), "error");
+      return;
+    }
+    if (!doc || typeof doc !== "object" || doc.format !== "tkana.workflow") {
+      toast(tx("This file isn't an exported workflow", "هذا الملف ليس أتمتة مُصدَّرة"), "error");
+      return;
+    }
+    setImporting(true);
+    try {
+      const created = await api.post<Workflow>("/workflows/import", doc);
+      toast(tx("Workflow imported as a draft", "تم استيراد الأتمتة كمسودة"), "success");
+      refetch();
+      setOpen({ kind: "existing", id: created.id });
+    } catch (e) {
+      toast((e as Error).message || tx("Import failed", "فشل الاستيراد"), "error", e);
+    } finally {
+      setImporting(false);
+    }
+  }
 
   // "Custom automations" (Settings → Automatic messages): `?new=1&trigger=<type>`
   // opens a new user workflow with that trigger, once.
@@ -157,6 +203,10 @@ function WorkflowsPageImpl() {
           setOpen(null);
           refetch();
         }}
+        onOpen={(wid) => {
+          refetch();
+          setOpen({ kind: "existing", id: wid });
+        }}
       />
     );
   }
@@ -167,6 +217,13 @@ function WorkflowsPageImpl() {
   };
 
   const hasWorkflows = workflows.length > 0;
+  const shown = statusFilter === "all" ? workflows : workflows.filter((w) => w.status === statusFilter);
+  const filters: Array<[StatusFilter, string]> = [
+    ["all", tx("All", "الكل")],
+    ["active", tx("Active", "نشطة")],
+    ["draft", tx("Draft", "مسودة")],
+    ["stopped", tx("Stopped", "متوقفة")],
+  ];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -177,16 +234,42 @@ function WorkflowsPageImpl() {
           "أتمتة ما يحدث عند وقوع حدث متعلق بجهة اتصال أو رسالة أو تذكرة.",
         )}
         actions={
-          <button
-            type="button"
-            className="btn primary"
-            disabled={!can("workflows.create")}
-            title={can("workflows.create") ? undefined : tx("You don't have permission to do this", "ليست لديك صلاحية للقيام بذلك")}
-            onClick={() => setOpen({ kind: "blank" })}
-          >
-            <IconPlus w={14} />
-            {tx("New workflow", "أتمتة جديدة")}
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void importFile(file);
+              }}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={!can("workflows.create") || importing}
+              title={
+                can("workflows.create")
+                  ? tx("Import a workflow exported as JSON", "استيراد أتمتة مُصدَّرة بصيغة JSON")
+                  : tx("You don't have permission to do this", "ليست لديك صلاحية للقيام بذلك")
+              }
+              onClick={() => fileRef.current?.click()}
+            >
+              {importing ? tx("Importing…", "جارٍ الاستيراد…") : tx("Import", "استيراد")}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!can("workflows.create")}
+              title={can("workflows.create") ? undefined : tx("You don't have permission to do this", "ليست لديك صلاحية للقيام بذلك")}
+              onClick={() => setOpen({ kind: "blank" })}
+            >
+              <IconPlus w={14} />
+              {tx("New workflow", "أتمتة جديدة")}
+            </button>
+          </div>
         }
       />
 
@@ -196,12 +279,25 @@ function WorkflowsPageImpl() {
         ) : (
           hasWorkflows && (
             <section>
-              <h2 className="wf-section-title">{tx("Your workflows", "أتمتتك")}</h2>
-              <div className="wf-list">
-                {workflows.map((wf) => (
-                  <WorkflowCard key={wf.id} wf={wf} lang={t.lang} onOpen={() => setOpen({ kind: "existing", id: wf.id })} />
-                ))}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <h2 className="wf-section-title">{tx("Your workflows", "أتمتتك")}</h2>
+                <div className="wf-tabs" role="tablist" aria-label={tx("Filter by status", "تصفية حسب الحالة")}>
+                  {filters.map(([key, label]) => (
+                    <button key={key} type="button" role="tab" className="wf-tab" aria-selected={statusFilter === key} onClick={() => setStatusFilter(key)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {shown.length === 0 ? (
+                <p className="wf-hint">{tx("No workflows with this status.", "لا توجد أتمتة بهذه الحالة.")}</p>
+              ) : (
+                <div className="wf-list">
+                  {shown.map((wf) => (
+                    <WorkflowCard key={wf.id} wf={wf} lang={t.lang} onOpen={() => setOpen({ kind: "existing", id: wf.id })} />
+                  ))}
+                </div>
+              )}
             </section>
           )
         )}
@@ -212,8 +308,8 @@ function WorkflowsPageImpl() {
           </h2>
           <p className="wf-section-sub">
             {tx(
-              "Templates open as drafts. Review the messages, save, then activate.",
-              "تُفتح القوالب كمسودات. راجع الرسائل واحفظ ثم فعّل.",
+              "Templates open as drafts. Review the messages, save, then publish.",
+              "تُفتح القوالب كمسودات. راجع الرسائل واحفظ ثم انشر.",
             )}
           </p>
           <div className="wf-list">

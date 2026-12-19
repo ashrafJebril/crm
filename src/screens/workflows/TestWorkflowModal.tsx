@@ -3,7 +3,7 @@ import { Modal } from "@/components/Modal";
 import { useMutation } from "@/api/useFetch";
 import { api } from "@/api/client";
 import type { Tx } from "@/lib/tx";
-import type { WorkflowTriggerType } from "@/lib/types";
+import type { WorkflowTriggerType } from "./types";
 import { isSystemLocked, lifecycleErrorText } from "@/screens/settings/lifecycle/lifecycleErrors";
 
 /** Starter payloads shaped like what each trigger delivers as `trigger.*`. */
@@ -85,6 +85,29 @@ const SAMPLE_PAYLOAD: Record<WorkflowTriggerType, Record<string, unknown>> = {
       itemsText: "Haircut ×1 (15.00) · Beard trim ×1 (10.00)",
     },
   },
+  conversation_opened: {
+    contact: { id: "", name: "Lina", phone: "" },
+    conversation: { id: "", channel: "whatsapp" },
+    source: "contact",
+    firstMessage: "Hi, is this still available?",
+  },
+  conversation_closed: {
+    contact: { id: "", name: "Lina", phone: "" },
+    conversation: { id: "", channel: "whatsapp" },
+    category: "Won",
+    summary: "Customer ordered two items",
+  },
+  contact_tag_updated: { contact: { id: "", name: "Lina" }, tag: "vip", action: "added" },
+  contact_field_updated: { contact: { id: "", name: "Lina" }, field: "email", value: "lina@example.com", oldValue: "" },
+  lifecycle_updated: { contact: { id: "", name: "Lina" }, from: "lead", to: "customer" },
+  click_to_chat_ad: {
+    contact: { id: "", name: "Lina", phone: "" },
+    conversation: { id: "", channel: "whatsapp" },
+    ad: { id: "", name: "Summer offer", campaignName: "Summer", headline: "20% off this week", firstMessage: "Is this offer still on?" },
+  },
+  order_created: { contact: { id: "", name: "Lina" }, order: { id: "", publicId: "ORD-1042", value: 25, currency: "JOD" } },
+  manual: { contact: { id: "", name: "Lina" } },
+  shortcut: { contact: { id: "", name: "Lina" }, conversation: { id: "", channel: "whatsapp" } },
 };
 
 export function TestWorkflowModal({

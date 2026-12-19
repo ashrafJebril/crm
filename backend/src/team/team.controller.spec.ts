@@ -45,3 +45,13 @@ describe("GET /team role fields", () => {
     expect(JSON.stringify(out)).not.toMatch(/enc:v1|totpSecretEnc|password/);
   });
 });
+
+describe("GET /team/presence", () => {
+  it("returns the presence list, [] without the presence service", async () => {
+    const presence: any = { list: jest.fn().mockResolvedValue([{ userId: "u1", status: "online", lastSeenAt: null }]) };
+    const ctl = new TeamController({} as never, {} as never, presence);
+    expect(await ctl.presenceList("ws1")).toEqual([{ userId: "u1", status: "online", lastSeenAt: null }]);
+    expect(presence.list).toHaveBeenCalledWith("ws1");
+    expect(await new TeamController({} as never, {} as never).presenceList("ws1")).toEqual([]);
+  });
+});

@@ -7,6 +7,7 @@
 import { HttpException } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { makeFakePrisma } from "../channels/test-prisma";
+import { withParityModels } from "../orders/test-parity-prisma";
 import { ADS_TOKEN, fakeGraph, marketingHandlers, META_ADS_ENV } from "../channels/whatsapp/test-graph";
 import { encryptSecret } from "../common/token-crypto";
 import { NotificationsService } from "../notifications/notifications.service";
@@ -26,7 +27,7 @@ export function world(opts: { graph?: ReturnType<typeof fakeGraph>; prisma?: Ret
   // The OAuth state secret is derived from JWT_SECRET (as in the app).
   process.env.JWT_SECRET = JWT_SECRET;
   const prisma =
-    opts.prisma ??
+    withParityModels(opts.prisma ??
     makeFakePrisma({
       workspace: [
         { id: "wsA", timezone: "UTC" },
@@ -44,7 +45,7 @@ export function world(opts: { graph?: ReturnType<typeof fakeGraph>; prisma?: Ret
         { id: "m6", workspaceId: "wsB", userId: "u_ownerB", role: "owner", roleId: null },
       ],
       user: [{ id: "u_owner", name: "Olivia Owner", email: "o@x" }],
-    } as never);
+    } as never));
   const graph = opts.graph ?? fakeGraph(marketingHandlers());
   const client = new MetaAdsGraphClient(graph.fetch);
   const jwt = new JwtService({ secret: JWT_SECRET });

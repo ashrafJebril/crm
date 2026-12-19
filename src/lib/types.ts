@@ -372,9 +372,12 @@ export interface Contact {
   marketingOptOut?: boolean;
   notALead?: boolean;
   createdAt?: string;
+  /** respond.io parity: set when the contact is blocked. */
+  blockedAt?: string | null;
+  lifecycleChangedAt?: string | null;
 }
 
-export type CustomFieldType = "text" | "number" | "date" | "select" | "boolean";
+export type CustomFieldType = "text" | "number" | "date" | "select" | "boolean" | "email" | "url" | "time";
 
 export interface CustomFieldDef {
   id: string;
@@ -428,6 +431,10 @@ export interface Message {
   /** SP-31: the customer's latest emoji reaction to this message. */
   reaction?: string | null;
   reactionAt?: string | null;
+  /** SP-11: the member who sent a staff message (null for older rows, AI, automations). */
+  sentById?: string | null;
+  /** respond.io parity: structured attachments (see inbox/parity/AttachmentCards.model). */
+  attachments?: unknown;
 }
 
 export interface Conversation {
@@ -475,6 +482,18 @@ export interface Conversation {
   adSourceId?: string | null;
   adReferredAt?: string | null;
   adSource?: AdSourceChip | null;
+  /** respond.io parity: the per-channel messaging window (list and detail). */
+  window?: {
+    state: "open" | "human_agent" | "template_only" | "closed";
+    expiresAt: string | null;
+    humanAgentUntil: string | null;
+  } | null;
+  snoozedUntil?: string | null;
+  teamId?: string | null;
+  collaboratorIds?: string[];
+  closedAt?: string | null;
+  closingSummary?: string | null;
+  closingCategory?: { id: string; name: string } | null;
 }
 
 export type AppointmentStatus =

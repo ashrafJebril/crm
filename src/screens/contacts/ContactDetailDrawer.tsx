@@ -15,6 +15,10 @@ import { openRecord } from "@/lib/openRecord";
 import { anotherModalOpen } from "@/lib/modalOpen";
 import { ActivityList } from "@/components/activities/ActivityList";
 import { Timeline } from "@/components/activities/Timeline";
+import { LifecycleHistoryCard } from "./LifecycleHistoryCard";
+import { stageLabel } from "./lifecycle";
+import { useLifecycleStages } from "../inbox/parity/useLifecycleStages";
+import { BlockContactButton } from "../inbox/parity/BlockContactButton";
 
 interface RecentConv {
   id: string;
@@ -91,6 +95,9 @@ export function ContactDetailContent({ contactId, onClose, onChanged, onDeleted,
   const c = s?.contact;
   const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState<"overview" | "timeline">("overview");
+  const { stages } = useLifecycleStages();
+  // Bumped after an edit so the lifecycle history refetches.
+  const [historyKey, setHistoryKey] = useState(0);
 
 
   // Links open the record in the sheet (pushing history) instead of leaving the screen.
@@ -156,7 +163,7 @@ export function ContactDetailContent({ contactId, onClose, onChanged, onDeleted,
                     color: "var(--ink-2)",
                   }}
                 >
-                  <span>{c.lifecycle}</span>
+                  <span dir="auto">{c.lifecycle ? stageLabel(tx, stages, c.lifecycle) : tx("No stage", "بدون مرحلة")}</span>
                   <span style={{ color: "var(--ink-3)" }}>·</span>
                   <span>{c.source}</span>
                   <span style={{ color: "var(--ink-3)" }}>·</span>
@@ -180,8 +187,9 @@ export function ContactDetailContent({ contactId, onClose, onChanged, onDeleted,
                     ))}
                   </div>
                 )}
-                {(c.marketingOptOut || c.notALead) && (
+                {(c.marketingOptOut || c.notALead || c.blockedAt) && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 8 }}>
+                    {c.blockedAt && <Badge kind="bad">{tx("Blocked", "محظور")}</Badge>}
                     {c.marketingOptOut && (
                       <Badge kind="warn">
                         {tx("Opted out of marketing", "ألغى الاشتراك في التسويق")}
@@ -253,9 +261,14 @@ export function ContactDetailContent({ contactId, onClose, onChanged, onDeleted,
                   contact={c}
                   onSaved={() => {
                     void sumQ.refetch();
+                    setHistoryKey((k) => k + 1);
                     onChanged?.();
                   }}
                 />
+              </Section>
+
+              <Section label={tx("Lifecycle history", "سجل المراحل")}>
+                <LifecycleHistoryCard tx={tx} lang={t.lang} contactId={c.id} refreshKey={historyKey} />
               </Section>
 
               <Section label={tx("Custom fields", "الحقول المخصصة")}>
@@ -463,7 +476,15 @@ export function ContactDetailContent({ contactId, onClose, onChanged, onDeleted,
                 <NotesPanel contactId={c.id} scope="contact" />
               </Section>
 
-              <div style={{ marginTop: 24, paddingTop: 14, borderTop: "1px solid var(--line-soft)" }}>
+              <div style={{ marginTop: 24, paddingTop: 14, borderTop: "1px solid var(--line-soft)", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+                <BlockContactButton
+                  contactId={c.id}
+                  blocked={!!c.blockedAt}
+                  onChange={() => {
+                    void sumQ.refetch();
+                    onChanged?.();
+                  }}
+                />
                 <button type="button" className="btn danger" onClick={() => setDeleting(true)} disabled={!can("contacts.delete")} title={can("contacts.delete") ? undefined : tx("You don't have permission to do this", "ليست لديك صلاحية للقيام بذلك")}>
                   {tx("Delete contact", "حذف جهة الاتصال")}
                 </button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attachmentView, bodySegments, fileLabel, messageBodyView, opensInBrowser, placeholderKind, previewLabel } from "./messageMedia";
+import { attachmentView, bodySegments, fileLabel, messageBodyView, opensInBrowser, placeholderKind, previewLabel, taggedBody } from "./messageMedia";
 
 const en = (e: string) => e;
 const ar = (_e: string, a: string) => a;
@@ -121,5 +121,45 @@ describe("placeholderKind aliases", () => {
   it("reads Zernio's document and sticker kinds", () => {
     expect(placeholderKind("[document]")).toBe("file");
     expect(placeholderKind("[sticker]")).toBe("image");
+  });
+});
+
+describe("parity:meta tagged bodies", () => {
+  it("placeholderKind folds Meta tags into the older kinds", () => {
+    expect(placeholderKind("[reel]")).toBe("share");
+    expect(placeholderKind("[post]")).toBe("share");
+    expect(placeholderKind("[story_mention]")).toBe("image");
+    expect(placeholderKind("[unsupported]")).toBeNull();
+  });
+  it("reads a tag and the words after it", () => {
+    expect(taggedBody("[reel] فستان J12")).toEqual({ kind: "reel", rest: "فستان J12" });
+    expect(taggedBody("[post]")).toEqual({ kind: "post", rest: "" });
+    expect(taggedBody("[sticker]")).toEqual({ kind: "image", rest: "" });
+    expect(taggedBody("hello [reel]")).toBeNull();
+    expect(placeholderKind("[story_mention]")).toBe("image");
+    expect(placeholderKind("[reel] caption")).toBeNull();
+  });
+
+  it("previews new kinds with their words, in both languages", () => {
+    expect(previewLabel("[reel] فستان J12", en)).toBe("🎞️ Reel · فستان J12");
+    expect(previewLabel("[reel] فستان J12", ar)).toBe("🎞️ ريل · فستان J12");
+    expect(previewLabel("[post] New in", en)).toBe("🖼️ Post · New in");
+    expect(previewLabel("[story_mention]", ar)).toBe("📣 أشار إليك في قصة");
+    expect(previewLabel("[story_reply]", en)).toBe("💬 Replied to your story");
+    expect(previewLabel("[unsupported] Meta did not share this content", en)).toBe("⚠️ Unsupported message");
+    expect(previewLabel("[share] https://www.instagram.com/p/x", en)).toBe("🔗 Shared post · https://www.instagram.com/p/x");
+  });
+
+  it("the body hides behind attachment cards", () => {
+    expect(messageBodyView("[reel] caption", true, en, true)).toEqual({ text: "" });
+    expect(messageBodyView("[unsupported] Meta did not share", false, en, true)).toEqual({ text: "" });
+    expect(messageBodyView("بكم هاد؟", false, en, true)).toEqual({ text: "بكم هاد؟" });
+  });
+
+  it("without cards: words stay, unsupported and missing stories are named", () => {
+    expect(messageBodyView("[reel] caption", false, en)).toEqual({ text: "caption" });
+    expect(messageBodyView("[unsupported] Meta did not share", false, ar).missing).toMatch(/رسالة غير مدعومة/);
+    expect(messageBodyView("[story_mention]", false, en).missing).toMatch(/Mentioned you in a story/);
+    expect(messageBodyView("[story_mention]", true, en)).toEqual({ text: "" });
   });
 });

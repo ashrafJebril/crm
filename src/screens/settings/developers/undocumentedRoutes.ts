@@ -240,4 +240,49 @@ export const UNDOCUMENTED_KEY_ROUTES: { reason: string; routes: string[] }[] = [
       "GET /insights/sales",
     ],
   },
+  {
+    reason: "respond.io parity (lifecycle-contacts): lifecycle stages, contact lifecycle and blocking are new; documented once the shapes settle.",
+    routes: [
+      "GET /lifecycle-stages",
+      "POST /contacts/:id/lifecycle",
+      "GET /contacts/:id/lifecycle-history",
+      "POST /contacts/:id/block",
+      "POST /contacts/:id/unblock",
+    ],
+  },
+  {
+    reason: "respond.io parity (routing): conversation open/close/snooze, assignment, collaborators and the team, closing-category and conversation-settings lists are new; documented once the shapes settle.",
+    routes: [
+      "POST /conversations/:id/close",
+      "POST /conversations/:id/open",
+      "POST /conversations/:id/snooze",
+      "POST /conversations/:id/unsnooze",
+      "POST /conversations/:id/assign",
+      "POST /conversations/:id/takeover",
+      "POST /conversations/:id/handback",
+      "GET /conversations/:id/collaborators",
+      "POST /conversations/:id/collaborators",
+      "DELETE /conversations/:id/collaborators/:userId",
+      "GET /settings/conversations",
+      "GET /closing-categories",
+      "GET /teams",
+    ],
+  },
+  {
+    reason: "respond.io parity (foundations): the conversation timeline event feed is new; documented once the event shapes settle.",
+    routes: ["GET /conversations/:id/events"],
+  },
+  {
+    reason: "respond.io parity (orders-capi): recorded orders with ad attribution are new; documented once the shapes settle.",
+    routes: [
+      "POST /orders",
+      "GET /orders",
+      "PATCH /orders/:id",
+      "GET /contacts/:id/orders",
+    ],
+  },
+  {
+    reason: "respond.io parity (workflows): a contact's workflow runs and stopping one run for a contact are new; documented once the shapes settle.",
+    routes: ["GET /contacts/:id/workflow-runs", "POST /workflows/runs/:runId/stop"],
+  },
 ];

@@ -1,15 +1,16 @@
 import { useState } from "react";
 import type { Tx } from "@/lib/tx";
 import { useFetch } from "@/api/useFetch";
+import type { Pipeline } from "@/lib/types";
 import type {
-  Pipeline,
   WorkflowAiConditionConfig,
   WorkflowConditionConfig,
   WorkflowConditionOperator,
   WorkflowDelayConfig,
   WorkflowUpdateDataConfig,
-} from "@/lib/types";
+} from "../types";
 import type { WorkflowVariable } from "../stepMeta";
+import { FieldAssignmentsForm } from "./ParityStepForms";
 
 const CUSTOM = "__custom__";
 
@@ -178,6 +179,7 @@ export function DelayConfigForm({
             value={config.unit}
             onChange={(e) => onChange({ ...config, unit: e.target.value as WorkflowDelayConfig["unit"] })}
           >
+            <option value="seconds">{tx("seconds", "ثوانٍ")}</option>
             <option value="minutes">{tx("minutes", "دقائق")}</option>
             <option value="hours">{tx("hours", "ساعات")}</option>
             <option value="days">{tx("days", "أيام")}</option>
@@ -185,7 +187,7 @@ export function DelayConfigForm({
         </div>
       </div>
       <p className="wf-hint">
-        {tx("The run pauses here and shows as “waiting” under Runs.", "يتوقف التشغيل هنا ويظهر كـ «في الانتظار» ضمن التشغيلات.")}
+        {tx("The run pauses here and shows as “waiting” under Runs. At most 7 days.", "يتوقف التشغيل هنا ويظهر كـ «في الانتظار» ضمن التشغيلات. 7 أيام كحد أقصى.")}
       </p>
     </>
   );
@@ -222,7 +224,7 @@ export function UpdateDataConfigForm({
             const operation = e.target.value as WorkflowUpdateDataConfig["operation"];
             if (operation === "add_tag" || operation === "remove_tag") onChange({ operation, tag: "" });
             else if (operation === "move_ticket_stage") onChange({ operation, stageId: "" });
-            else onChange({ operation, field: "lifecycle", value: "" });
+            else onChange({ operation, fields: [{ field: "", value: "" }] });
           }}
         >
           <option value="add_tag">{tx("Add a tag", "إضافة وسم")}</option>
@@ -268,38 +270,13 @@ export function UpdateDataConfigForm({
       )}
 
       {config.operation === "update_contact_field" && (
-        <div className="wf-row">
-          <div className="wf-field">
-            <label className="wf-label" htmlFor="wf-upd-field">
-              {tx("Field", "الحقل")}
-            </label>
-            <select
-              id="wf-upd-field"
-              className="wf-input"
-              value={config.field}
-              onChange={(e) => onChange({ ...config, field: e.target.value as typeof config.field })}
-            >
-              <option value="name">{tx("Name", "الاسم")}</option>
-              <option value="phone">{tx("Phone", "الهاتف")}</option>
-              <option value="industry">{tx("Industry", "القطاع")}</option>
-              <option value="lifecycle">{tx("Lifecycle", "دورة الحياة")}</option>
-              <option value="source">{tx("Source", "المصدر")}</option>
-              <option value="value">{tx("Value", "القيمة")}</option>
-            </select>
-          </div>
-          <div className="wf-field">
-            <label className="wf-label" htmlFor="wf-upd-value">
-              {tx("New value", "القيمة الجديدة")}
-            </label>
-            <input
-              id="wf-upd-value"
-              className="wf-input"
-              value={config.value}
-              onChange={(e) => onChange({ ...config, value: e.target.value })}
-            />
-          </div>
-        </div>
+        <FieldAssignmentsForm
+          fields={Array.isArray(config.fields) ? config.fields : [{ field: config.field ?? "", value: config.value ?? "" }]}
+          onChange={(fields) => onChange({ operation: "update_contact_field", fields })}
+          tx={tx}
+        />
       )}
+
     </>
   );
 }

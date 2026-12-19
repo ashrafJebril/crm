@@ -71,6 +71,10 @@ const ALLOWLIST: Record<string, string> = {
   "GET /integrations/instagram/posts/:mediaId/comments": "public post comments",
   "POST /integrations/instagram/posts/:mediaId/comments": "public post comment",
   "DELETE /integrations/instagram/comments/:commentId": "public post comment",
+  // respond.io parity (parity:routing)
+  "GET /closing-categories": "closing category definitions for the close dialog; no conversation data",
+  "GET /teams": "team definitions for the assign menu; no conversation data",
+  "GET /settings/conversations": "auto-close window and closing-note mode; no conversation data",
 };
 
 const HANDLERS: Array<[string, new (...a: any[]) => unknown, string[]]> = [

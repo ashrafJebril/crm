@@ -106,7 +106,7 @@ describe("WorkflowsService", () => {
       row({ steps: { entry: "s1", steps: { s1: { id: "s1", type: "delay", config: { amount: 1, unit: "hours" } } } } }),
     );
     const result = await svc.activate("ws1", "wf1");
-    expect(prisma.workflow.update).toHaveBeenCalledWith({ where: { id: "wf1" }, data: { status: "active" } });
+    expect(prisma.workflow.update).toHaveBeenCalledWith({ where: { id: "wf1" }, data: { status: "active", version: { increment: 1 } } });
     expect(result.status).toBe("active");
   });
 

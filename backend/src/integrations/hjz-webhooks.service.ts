@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, Optional }
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import * as crypto from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
+import { LifecycleStagesService } from "../lifecycle-stages/lifecycle-stages.service";
 import { WORKFLOW_TRIGGER_EVENT, WorkflowTriggerEvent } from "../workflows/workflow-events";
 import type { HjzClientWebhookDto, HjzSaleWebhookDto, HjzSegmentWebhookDto } from "./hjz-webhooks.dto";
 
@@ -30,7 +31,18 @@ export class HjzWebhooksService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly events?: EventEmitter2,
+    // respond.io parity: lifecycle changes from HJZ are recorded (actor "system").
+    @Optional() private readonly lifecycle?: LifecycleStagesService,
   ) {}
+
+  /** A sync-driven lifecycle change: history + timeline + trigger when stages are available. */
+  private async syncLifecycle(workspaceId: string, contactId: string, key: string): Promise<void> {
+    if (this.lifecycle) {
+      await this.lifecycle.setContactLifecycle(workspaceId, contactId, key, { type: "system" }, { createMissing: true });
+      return;
+    }
+    await this.prisma.contact.update({ where: { id: contactId }, data: { lifecycle: key } });
+  }
 
   /**
    * A completed (fully paid) hjz sale → `sale_completed` workflows, so the
@@ -121,12 +133,7 @@ export class HjzWebhooksService {
     // Deletion (event or implicit via deletedAt) or a consent opt-out →
     // soft-flip lifecycle to "churned". Linked conversations/tickets remain valid.
     if (event === "client.deleted" || event === "client.opted_out" || client.deletedAt) {
-      if (existing) {
-        await this.prisma.contact.update({
-          where: { id: existing.id },
-          data: { lifecycle: "churned" },
-        });
-      }
+      if (existing) await this.syncLifecycle(workspace.id, existing.id, "churned");
       this.logger.debug(
         `hjz client ${client.id} → churned in workspace ${workspace.id}`,
       );
@@ -146,9 +153,10 @@ export class HjzWebhooksService {
           name: client.name,
           phone: client.phone ?? null,
           tags: tagsJson,
-          ...(client.blocked ? { lifecycle: "blocked" } : {}),
+          ...(client.blocked && !this.lifecycle ? { lifecycle: "blocked" } : {}),
         },
       });
+      if (client.blocked && this.lifecycle) await this.syncLifecycle(workspace.id, existing.id, "blocked");
     } else {
       const data = {
         workspaceId: workspace.id,
@@ -163,7 +171,11 @@ export class HjzWebhooksService {
         tags: tagsJson,
         lastSeen: "now",
       };
-      if (existing) {
+      if (existing && this.lifecycle) {
+        const { lifecycle, ...rest } = data;
+        await this.prisma.contact.update({ where: { id: existing.id }, data: rest });
+        await this.syncLifecycle(workspace.id, existing.id, lifecycle);
+      } else if (existing) {
         await this.prisma.contact.update({ where: { id: existing.id }, data });
       } else {
         await this.prisma.contact.create({ data });

@@ -42,6 +42,22 @@ export const STARTER_SEGMENTS = [
   { name: "No phone",  nameAr: "بدون هاتف",         color: "320", filter: { hasPhone: false } },
 ] as const;
 
+/** respond.io parity: default contact lifecycle stages (same set as the parity migration). */
+export const DEFAULT_LIFECYCLE_STAGES = [
+  { key: "lead",     name: "New Lead", emoji: "🆕", position: 0, kind: "active", isDefault: true,  isWon: false },
+  { key: "hot_lead", name: "Hot Lead", emoji: "🔥", position: 1, kind: "active", isDefault: false, isWon: false },
+  { key: "customer", name: "Customer", emoji: "🤩", position: 2, kind: "active", isDefault: false, isWon: true  },
+  { key: "churned",  name: "Churned",  emoji: "🥶", position: 3, kind: "lost",   isDefault: false, isWon: false },
+] as const;
+
+/** respond.io parity: default conversation closing categories (same set as the parity migration). */
+export const DEFAULT_CLOSING_CATEGORIES = [
+  { name: "Sales Inquiry",   description: "The customer asked about buying, prices or products.", outcome: "neutral", position: 0 },
+  { name: "General Inquiry", description: "The customer asked general questions (location, hours, policies) with no sign of buying.", outcome: "neutral", position: 1 },
+  { name: "Payment Issue",   description: "A problem with a payment or an invoice.", outcome: "neutral", position: 2 },
+  { name: "Others",          description: "Use only when no other category fits (spam, wrong person, unrelated).", outcome: "neutral", position: 3 },
+] as const;
+
 /** Stage colour token → the hue string segments use for their accent. */
 const HUE_BY_STAGE_COLOR: Record<string, string> = {
   ok: "150",
@@ -81,6 +97,55 @@ interface DefaultsClient {
     findMany(args: unknown): Promise<Array<{ name: string }>>;
     createMany(args: unknown): Promise<unknown>;
   };
+  /** Optional so older hand-built clients (specs) still satisfy the type. */
+  lifecycleStage?: {
+    findMany(args: unknown): Promise<Array<{ key: string; isDefault?: boolean }>>;
+    createMany(args: unknown): Promise<unknown>;
+  };
+  closingCategory?: {
+    findMany(args: unknown): Promise<Array<{ name: string }>>;
+    createMany(args: unknown): Promise<unknown>;
+  };
+}
+
+/**
+ * respond.io parity: the default lifecycle stages and closing categories.
+ * Idempotent: only missing keys/names are inserted, and a seeded stage is
+ * the default only when the workspace has no default yet.
+ */
+export async function seedParityDefaults(
+  db: Pick<DefaultsClient, "lifecycleStage" | "closingCategory">,
+  workspaceId: string,
+): Promise<{ lifecycleStagesCreated: number; closingCategoriesCreated: number }> {
+  let lifecycleStagesCreated = 0;
+  let closingCategoriesCreated = 0;
+  if (db.lifecycleStage) {
+    const have = await db.lifecycleStage.findMany({ where: { workspaceId }, select: { key: true, isDefault: true } });
+    const keys = new Set(have.map((s) => s.key));
+    const hasDefault = have.some((s) => s.isDefault);
+    const missing = DEFAULT_LIFECYCLE_STAGES.filter((s) => !keys.has(s.key));
+    if (missing.length) {
+      await db.lifecycleStage.createMany({
+        data: missing.map((s) => ({ workspaceId, ...s, isDefault: s.isDefault && !hasDefault })),
+        skipDuplicates: true,
+      });
+    }
+    lifecycleStagesCreated = missing.length;
+  }
+  if (db.closingCategory) {
+    const have = new Set(
+      (await db.closingCategory.findMany({ where: { workspaceId }, select: { name: true } })).map((c) => c.name),
+    );
+    const missing = DEFAULT_CLOSING_CATEGORIES.filter((c) => !have.has(c.name));
+    if (missing.length) {
+      await db.closingCategory.createMany({
+        data: missing.map((c) => ({ workspaceId, ...c })),
+        skipDuplicates: true,
+      });
+    }
+    closingCategoriesCreated = missing.length;
+  }
+  return { lifecycleStagesCreated, closingCategoriesCreated };
 }
 
 export interface WorkspaceDefaultsResult {
@@ -168,6 +233,8 @@ export async function seedWorkspaceDefaults(
     });
   }
   const segmentsCreated = newSegments.length;
+
+  await seedParityDefaults(db, workspaceId);
 
   return { pipelineId: pipeline.id, stagesCreated, segmentsCreated };
 }

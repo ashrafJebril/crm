@@ -61,8 +61,11 @@ describe("CustomFieldsService", () => {
     prisma.customFieldDef.findMany.mockResolvedValue([{ key: "vip_level" }, { key: "vip_level_2" }]);
     const r = await svc.create(WS, { label: "VIP Level!", labelAr: "x", type: "text" });
     expect(r.key).toBe("vip_level_3");
+    // Arabic labels are transliterated to a latin key; field_N only when nothing usable is left.
     const a = await svc.create(WS, { label: "مستوى", labelAr: "مستوى", type: "text" });
-    expect(a.key).toBe("field_3");
+    expect(a.key).toBe("mstwa");
+    const b = await svc.create(WS, { label: "؟؟", labelAr: "!!", type: "text" });
+    expect(b.key).toBe("field_3");
   });
 
   it("type is immutable", async () => {

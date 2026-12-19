@@ -4,7 +4,8 @@ import { useFetch } from "@/api/useFetch";
 import type { Tx } from "@/lib/tx";
 import type { Contact, TeamMember } from "@/lib/types";
 import { CARD, FIELD_INPUT, FIELD_LABEL, STATUS_ERROR } from "./drawerStyles";
-import { lifecycleLabel, lifecycleOptions, normalizeLifecycle } from "./lifecycle";
+import { normalizeLifecycle, stageLabel, stageOptions } from "./lifecycle";
+import { useLifecycleStages } from "../inbox/parity/useLifecycleStages";
 
 interface Props {
   tx: Tx;
@@ -44,6 +45,7 @@ export function ContactDetailsForm({ tx, contact, onSaved }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const uid = useId();
+  const { stages } = useLifecycleStages();
 
   // The team list is needed for the owner name (read-only) and the owner picker.
   const teamQ = useFetch<TeamMember[]>(contact.ownerId || editing ? "/team" : null);
@@ -91,8 +93,9 @@ export function ContactDetailsForm({ tx, contact, onSaved }: Props) {
     }
   };
 
-  const lifecycleOpts = lifecycleOptions(draft.lifecycle);
-  const lifecycleText = (l: string): string => lifecycleLabel(tx, l);
+  // Workspace stages (falls back to the static list when the fetch fails).
+  const lifecycleOpts = stageOptions(stages, draft.lifecycle);
+  const lifecycleText = (l: string): string => stageLabel(tx, stages, l);
 
   if (!editing) {
     return (

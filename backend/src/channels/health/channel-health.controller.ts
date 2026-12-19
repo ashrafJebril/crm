@@ -9,6 +9,8 @@ import { ChannelHealthService } from "./channel-health.service";
  *   health needs only `channels.view` (it is on every ChannelDto).
  * - `GET /channels/:id/templates`: `templates.view`; the number's template
  *   snapshot, read-only and without a provider call (ruling 11(a)).
+ * - parity:meta `POST /channels/:id/health/resubscribe`: `channels.update`;
+ *   Facebook / Instagram "Refresh permissions" (resubscribe the Page, re-check).
  */
 @Controller("channels")
 export class ChannelHealthController {
@@ -18,6 +20,12 @@ export class ChannelHealthController {
   @HttpCode(200)
   check(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
     return this.health.check(workspaceId, id, { trigger: "manual" });
+  }
+
+  @Post(":id/health/resubscribe")
+  @HttpCode(200)
+  resubscribe(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.health.resubscribe(workspaceId, id);
   }
 
   @Get(":id/templates")

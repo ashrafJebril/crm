@@ -2,15 +2,21 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { redactUrl } from "../common/redact-url";
 import { decryptSecret, encryptSecret } from "../common/token-crypto";
 import { MediaService } from "../media/media.service";
 import { isoOrNull, newestMessageInfo, withExpansionFallback } from "./newest-message";
+import { CONVERSATION_STATE, type ConversationStateContract } from "../parity/parity-contracts";
+import { dmSendPolicy } from "../common/meta-send-window";
+import { policyFields } from "../conversations/messaging-window";
+import { upsertOutboundByMid } from "../common/meta-dedupe";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 
@@ -84,6 +90,8 @@ export class FacebookService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly media: MediaService,
+    // parity:routing contract (auto-close anchor on staff sends); absent → skipped.
+    @Optional() @Inject(CONVERSATION_STATE) private readonly state?: ConversationStateContract,
   ) {}
 
   // ─── Public API ─────────────────────────────────────────────────────────
@@ -240,6 +248,9 @@ export class FacebookService {
       "messaging_handovers",
       "message_deliveries",
       "message_reads",
+      // parity:meta — echoes (the Page replying from Meta's apps) and reactions.
+      "message_echoes",
+      "message_reactions",
       "feed",
       "mention",
     ].join(",");
@@ -274,6 +285,9 @@ export class FacebookService {
       "messaging_handovers",
       "message_deliveries",
       "message_reads",
+      // parity:meta — echoes (the Page replying from Meta's apps) and reactions.
+      "message_echoes",
+      "message_reactions",
       "feed",
       "mention",
     ].join(",");
@@ -678,21 +692,35 @@ export class FacebookService {
     }));
   }
 
+  /**
+   * Send a Messenger DM. parity:meta: the messaging window decides the
+   * messaging_type — RESPONSE inside 24 h, MESSAGE_TAG + HUMAN_AGENT for a
+   * staff send 24 h – 7 d after the customer's last message, a 409 after 7
+   * days (automations — AI, workflow, broadcast — after 24 h). When the
+   * customer has a stored conversation the sent message is stored there under
+   * its mid (with the tag), so Meta's echo of it is skipped.
+   */
   async sendDirectMessage(
     workspaceId: string,
     recipientId: string,
     message: string,
     mediaId?: string,
+    opts: { automated?: boolean; actorId?: string | null } = {},
   ) {
     const { token, pageId } = await this.requireToken(workspaceId);
+    const conv = await this.storedConversation(workspaceId, recipientId);
+    const { policy } = await dmSendPolicy(this.prisma, workspaceId, conv?.id ?? null, "facebook", {
+      automated: opts.automated,
+    });
     const url = `${GRAPH}/${pageId}/messages?access_token=${encodeURIComponent(token)}`;
 
     // If an attachment is included, send image first, then text in a second
     // call. Meta's /messages accepts EITHER text OR attachment per call —
     // combining them silently drops the text. Two calls keeps both visible.
+    let imageMessageId: string | undefined;
     if (mediaId) {
       const imageUrl = await this.media.resolveExternalUrl(workspaceId, mediaId, 60 * 60);
-      await this.fetchJson<{ message_id: string }>(url, {
+      const res = await this.fetchJson<{ message_id?: string }>(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -703,9 +731,10 @@ export class FacebookService {
               payload: { url: imageUrl, is_reusable: false },
             },
           },
-          messaging_type: "RESPONSE",
+          ...policyFields(policy),
         }),
       });
+      imageMessageId = res?.message_id;
     }
 
     let messageId: string | undefined;
@@ -716,12 +745,74 @@ export class FacebookService {
         body: JSON.stringify({
           recipient: { id: recipientId },
           message: { text: message },
-          messaging_type: "RESPONSE",
+          ...policyFields(policy),
         }),
       });
       messageId = res.message_id;
     }
-    return { messageId, recipientId, ok: true };
+
+    if (conv) {
+      await this.storeSent(workspaceId, conv.id, {
+        body: message && message.trim().length > 0 ? message : "[image]",
+        mid: messageId ?? imageMessageId ?? null,
+        attach: mediaId ?? null,
+        tag: policy.tag,
+        actorId: opts.automated ? null : (opts.actorId ?? null),
+      });
+      if (!opts.automated) await this.notifyStaffOutbound(workspaceId, conv.id, opts.actorId ?? null);
+    }
+    return { messageId, recipientId, ok: true, messagingType: policy.messagingType, tag: policy.tag };
+  }
+
+  /** The customer's stored Messenger conversation, if any. */
+  private async storedConversation(workspaceId: string, psid: string): Promise<{ id: string } | null> {
+    const contact = await this.prisma.contact.findUnique({
+      where: { workspaceId_externalSource_externalId: { workspaceId, externalSource: "facebook", externalId: psid } },
+      select: { id: true },
+    });
+    if (!contact) return null;
+    return this.prisma.conversation.findFirst({
+      where: { workspaceId, contactId: contact.id, channel: "facebook" },
+      select: { id: true },
+    });
+  }
+
+  /** Store a sent message once per mid (adopting its echo if that won the race). */
+  private async storeSent(
+    workspaceId: string,
+    conversationId: string,
+    m: { body: string; mid: string | null; attach: string | null; tag: string | null; actorId: string | null },
+  ): Promise<void> {
+    const now = new Date();
+    const t = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const sender = m.actorId ? { sentById: m.actorId } : {};
+    await upsertOutboundByMid(this.prisma, workspaceId, m.mid, {
+      create: {
+        workspaceId,
+        conversationId,
+        from: "human",
+        body: m.body,
+        t,
+        attach: m.attach,
+        metaMessageId: m.mid,
+        messagingTag: m.tag,
+        ...(m.mid ? { deliveryStatus: "sent", deliveryStatusAt: now } : {}),
+        ...sender,
+      },
+      adopt: { isEcho: false, messagingTag: m.tag, ...sender },
+    });
+    await this.prisma.conversation.update({
+      where: { id: conversationId },
+      data: { preview: m.body.slice(0, 140), lastAt: "now", lastFrom: "human", unread: 0 },
+    });
+  }
+
+  private async notifyStaffOutbound(workspaceId: string, conversationId: string, userId: string | null) {
+    try {
+      await this.state?.onStaffOutbound(workspaceId, conversationId, { userId });
+    } catch (e) {
+      this.log.warn(`onStaffOutbound failed conv=${conversationId}: ${(e as Error)?.message ?? "error"}`);
+    }
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────

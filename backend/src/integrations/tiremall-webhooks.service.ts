@@ -1,4 +1,5 @@
-import { ForbiddenException, Injectable, Logger } from "@nestjs/common";
+import { ForbiddenException, Injectable, Logger, Optional } from "@nestjs/common";
+import { LifecycleStagesService } from "../lifecycle-stages/lifecycle-stages.service";
 import * as crypto from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import type { TiremallCustomersWebhookDto } from "./tiremall-webhooks.dto";
@@ -15,7 +16,19 @@ export class TiremallWebhooksService {
   private static readonly SOURCE = "tiremall";
   private static readonly TENANT = "tiremall";
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // respond.io parity: lifecycle changes from Tiremall are recorded (actor "system").
+    @Optional() private readonly lifecycle?: LifecycleStagesService,
+  ) {}
+
+  private async syncLifecycle(workspaceId: string, contactId: string, key: string): Promise<void> {
+    if (this.lifecycle) {
+      await this.lifecycle.setContactLifecycle(workspaceId, contactId, key, { type: "system" }, { createMissing: true });
+      return;
+    }
+    await this.prisma.contact.update({ where: { id: contactId }, data: { lifecycle: key } });
+  }
 
   /** Constant-time compare of the shared webhook secret. */
   verifySecret(provided: string | undefined): void {
@@ -61,12 +74,7 @@ export class TiremallWebhooksService {
       });
 
       if (event === "customer.deleted") {
-        if (existing) {
-          await this.prisma.contact.update({
-            where: { id: existing.id },
-            data: { lifecycle: "churned" },
-          });
-        }
+        if (existing) await this.syncLifecycle(workspace.id, existing.id, "churned");
         continue;
       }
 
@@ -85,7 +93,11 @@ export class TiremallWebhooksService {
             : null,
         lastSeen: "now",
       };
-      if (existing) {
+      if (existing && this.lifecycle) {
+        const { lifecycle, ...rest } = data;
+        await this.prisma.contact.update({ where: { id: existing.id }, data: rest });
+        await this.syncLifecycle(workspace.id, existing.id, lifecycle);
+      } else if (existing) {
         await this.prisma.contact.update({ where: { id: existing.id }, data });
       } else {
         await this.prisma.contact.create({ data });

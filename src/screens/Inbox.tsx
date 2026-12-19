@@ -15,7 +15,6 @@ import {
   IconAttach,
   IconBook,
   IconCheck,
-  IconMore,
   IconPhone,
   IconSend,
   IconTemplate,
@@ -95,6 +94,25 @@ import {
   autoImportAttempted, emptyThreadCopy, emptyThreadView, historyImportPath, markAutoImportAttempted, shouldAutoImportHistory,
   type EmptyThreadView, type HistoryImportResult, type HistoryImportStatus,
 } from "./inbox/historyImport";
+// respond.io parity (mounted by the integration pass).
+import { presenceLabel, type PresenceStatus } from "@/api/presence";
+import { PresenceDot } from "./inbox/parity/PresenceDot";
+import { usePresence } from "./inbox/parity/usePresence";
+import { AttachmentCards } from "./inbox/parity/AttachmentCards";
+import { normalizeAttachments } from "./inbox/parity/AttachmentCards.model";
+import { MessagingWindowBadge } from "./inbox/parity/MessagingWindowBadge";
+import { windowBadge } from "./inbox/parity/MessagingWindowBadge.model";
+import { TakeoverBanner } from "./inbox/parity/TakeoverBanner";
+import { LifecycleMenu } from "./inbox/parity/LifecycleMenu";
+import { useLifecycleStages } from "./inbox/parity/useLifecycleStages";
+import { stageLabel } from "./contacts/lifecycle";
+import { OrdersList } from "./inbox/parity/OrdersList";
+import { RecordOrderDialog } from "./inbox/parity/RecordOrderDialog";
+import { ConversationMoreMenu } from "./inbox/parity/ConversationMoreMenu";
+import { isSnoozed } from "./inbox/parity/SnoozeMenu.model";
+import { bubbleSender, type SenderMember } from "./inbox/parity/messageSender";
+import { formatTimelineEvent, isTimelineEventItem, toTimelineItems } from "./inbox/parity/timelineEvents";
+import { useConversationEvents } from "./inbox/parity/useConversationEvents";
 import "@/styles/screens/inbox.css";
 
 
@@ -335,6 +353,8 @@ interface InboxListProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  /** respond.io parity: presence dot on the assignee chip. */
+  statusOf?: (userId: string | null | undefined) => PresenceStatus;
   tx: Tx;
 }
 
@@ -364,6 +384,12 @@ interface ConversationPaneProps {
   /** What an empty thread shows (a Zernio thread loads or reports its history). */
   emptyView: EmptyThreadView;
   onRetryHistory: () => void;
+  /** respond.io parity: live presence (usePresence in InboxImpl). */
+  statusOf: (userId: string | null | undefined) => PresenceStatus;
+  /** Refetch contacts (block / unblock from the ⋯ menu). */
+  onContactsChanged: () => void;
+  /** An order was recorded from the ⋯ menu (bump the side panel's list). */
+  onOrderCreated: () => void;
   lang: Lang;
   tx: Tx;
 }
@@ -372,6 +398,8 @@ interface ContactRightRailProps {
   conv: Conversation;
   contactById: Map<string, Contact>;
   onContactsChanged: () => void;
+  /** Bumped when an order is recorded elsewhere (the ⋯ menu). */
+  ordersReloadKey: number;
   tx: Tx;
 }
 
@@ -858,6 +886,10 @@ function ConvertTicketModal({
 
 interface BubbleProps {
   m: Message;
+  /** The team, to name a staff message's sender (Message.sentById). */
+  team?: SenderMember[] | null;
+  /** Presence of a member (dot next to the sender). */
+  statusOf?: (userId: string | null | undefined) => PresenceStatus;
 }
 
 function InboxList({
@@ -888,6 +920,7 @@ function InboxList({
   loading,
   error,
   onRetry,
+  statusOf,
   tx,
 }: InboxListProps) {
   const teamById = useMemo(() => new Map(team.map((m) => [m.id, m])), [team]);
@@ -1098,9 +1131,15 @@ function InboxList({
                     fontWeight: 700,
                     background: "var(--bg-3)",
                     color: "var(--ink-2)",
+                    position: "relative",
                   }}
                 >
                   {teamById.get(c.assigneeId)!.initials}
+                  {statusOf && (
+                    <span style={{ position: "absolute", insetInlineEnd: -1, bottom: -1, display: "inline-flex" }}>
+                      <PresenceDot status={statusOf(c.assigneeId)} size={7} />
+                    </span>
+                  )}
                 </span>
               )}
               {c.escalated && (
@@ -1188,28 +1227,33 @@ function FlagControl({ m, tx }: { m: Message; tx: Tx }) {
   );
 }
 
-function Bubble({ m }: BubbleProps) {
+function Bubble({ m, team, statusOf }: BubbleProps) {
   // 'ai' is outbound too: it is the salon speaking, just not a person. Treating
   // only 'human' as outbound put AI replies on the customer's side of the
   // thread, which reads as though the customer said it.
   const isAi = m.from === "ai";
   const isOut = m.from === "human" || isAi;
-  const { user } = useAuth();
   const { can } = usePermissions();
   const { t } = useTweaks();
   const tx = makeTx(t.lang);
   // The backend gates POST /training/flags on conversations.update.
   const showFlag = canFlag(m) && !!m.id && can("conversations.update");
-  const humanName = isAi ? tx("AI Agent", "الوكيل الذكي") : (user?.name ?? "You");
-  const humanColor = user?.color ?? "150";
+  // The message's own sender (sentById), never the viewer: a colleague's reply
+  // used to read as one's own. No sender → a neutral label.
+  const sender = bubbleSender(m, team, tx);
+  const humanName = sender.name;
+  const humanColor = sender.color;
+  // respond.io parity: structured attachments render as cards instead of the
+  // single legacy `attach` preview (the first card is the same file).
+  const hasCards = normalizeAttachments(m.attachments).length > 0;
   // Zernio flattens WhatsApp content it can't carry (stickers, polls, …) into
   // a bullets-only placeholder with no attachment — label it honestly instead
   // of showing cryptic dots. (Live-diagnosed 2026-08-19: a sticker arrived as
   // "•••••••••" with attachments: [].)
-  const isUnsupported = !m.attach && /^•+$/.test(m.body.trim());
+  const isUnsupported = !m.attach && !hasCards && /^•+$/.test((m.body ?? "").trim());
   // "[video]"/"[image]" placeholders: hidden when the media renders, an honest
   // "couldn't be loaded" label when it never saved.
-  const bodyView = messageBodyView(m.body ?? "", Boolean(m.attach), tx);
+  const bodyView = messageBodyView(m.body ?? "", Boolean(m.attach) || hasCards, tx, hasCards);
   const cardParts = bodySegments(bodyView.text);
   // Stored `t` strings are inconsistent across ingestion eras (some local,
   // some UTC — one thread showed 14:26 above 11:36). createdAt is the truth;
@@ -1262,9 +1306,10 @@ function Bubble({ m }: BubbleProps) {
             ) : (
               <>
                 <Avatar name={humanName} color={humanColor} size="sm" />
-                <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink-2)" }}>
+                <span dir="auto" style={{ fontSize: 11, fontWeight: 600, color: "var(--ink-2)" }}>
                   {humanName}
                 </span>
+                {sender.userId && statusOf && <PresenceDot status={statusOf(sender.userId)} size={6} />}
               </>
             )}
           </div>
@@ -1332,7 +1377,11 @@ function Bubble({ m }: BubbleProps) {
           ) : (
             bodyView.text
           )}
-          {m.attach && <MessageAttachment value={m.attach} />}
+          {hasCards ? (
+            <AttachmentCards attachments={m.attachments} from={m.from} tx={tx} />
+          ) : (
+            m.attach && <MessageAttachment value={m.attach} />
+          )}
           {m.transcript && (
             <div
               dir="auto"
@@ -1403,6 +1452,9 @@ function ConversationPane({
   messagesLoading,
   emptyView,
   onRetryHistory,
+  statusOf,
+  onContactsChanged,
+  onOrderCreated,
   lang,
   tx,
 }: ConversationPaneProps) {
@@ -1461,7 +1513,15 @@ function ConversationPane({
   // by Meta — only approved templates work.
   const isWhatsApp = conv.channel === "whatsapp";
   const waWindowOpen = conv.waWindowOpen !== false;
-  const waBlocked = isWhatsApp && !waWindowOpen;
+  // respond.io parity: the per-channel messaging window (`conv.window`) also
+  // blocks free text (template-only / closed on any channel). Templates stay
+  // possible: only free text and media are blocked here.
+  const windowView = windowBadge(conv.window, conv.channel, tx);
+  const waBlocked = (isWhatsApp && !waWindowOpen) || !!windowView?.blocksFreeText;
+  // WhatsApp's own "outside the 24h window" callout (with Use template) covers its template-only state.
+  const waCallout = waBlocked && isWhatsApp;
+  const live = isLiveThreadId(conv.id);
+  const contactBlocked = !!contact?.blockedAt;
   // SP-19: a disconnected channel keeps its history but cannot send.
   const channelDown = channel?.status === "disconnected";
   const numberName = numberLabel || (channel ? channel.displayName || channel.phoneNumber || "" : "");
@@ -1508,10 +1568,33 @@ function ConversationPane({
     () => (threadNotesQ.data ?? []).flatMap((n) => [n, ...(n.replies ?? [])]),
     [threadNotesQ.data],
   );
-  const timeline = useMemo(() => mergeByTime(messages, threadNotes), [messages, threadNotes]);
+  // respond.io parity: system events (closed, assigned, lifecycle, snoozed,
+  // orders, ad referrals…) interleaved by time as small centered lines.
+  const events = useConversationEvents(live ? null : conv.id);
+  const { stages } = useLifecycleStages();
+  const eventCtx = useMemo(
+    () => ({
+      tx,
+      nameOf: (id: string) => (teamQ.data ?? []).find((m) => m.id === id)?.name,
+      stageName: (key: string) => (stages ? stageLabel(tx, stages, key) : null),
+      formatDate: (iso: string) => {
+        const d = new Date(iso);
+        return Number.isNaN(d.getTime())
+          ? iso
+          : d.toLocaleString(lang === "ar" ? "ar-u-nu-latn" : undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      },
+    }),
+    [tx, teamQ.data, stages, lang],
+  );
+  const timeline = useMemo(
+    () => mergeByTime(mergeByTime(messages, threadNotes), toTimelineItems(events)),
+    [messages, threadNotes, events],
+  );
+  const renderBubble = (m: Message) => <Bubble m={m} team={teamQ.data} statusOf={statusOf} />;
 
   const handleSend = () => {
-    if (!canCompose) return;
+    // Free text is blocked outside the messaging window (templates go through their own dialog).
+    if (!canCompose || waBlocked) return;
     const body = draft.trim();
     // Allow sending if there's text OR an image attachment.
     if (!body && !attachedMedia) return;
@@ -1547,7 +1630,7 @@ function ConversationPane({
         el.scrollTop = el.scrollHeight;
       });
     }
-  }, [conv.id, messages.length]);
+  }, [conv.id, messages.length, events.length]);
 
   return (
     <div
@@ -1597,10 +1680,20 @@ function ConversationPane({
               </span>
             )}
             <ResolutionBadge conv={conv} lang={lang} />
-            <span className="ix-online">
-              <span className="dot" />
-              {tx("Online", "متصل")}
-            </span>
+            <MessagingWindowBadge window={conv.window} channel={conv.channel} tx={tx} />
+            {isSnoozed(conv.snoozedUntil) && (
+              <span className="badge warn" title={conv.snoozedUntil ? new Date(conv.snoozedUntil).toLocaleString(lang === "ar" ? "ar-u-nu-latn" : undefined) : undefined}>
+                ⏰ {tx("Snoozed", "مؤجّلة")}
+              </span>
+            )}
+            {contactBlocked && <span className="badge bad">{tx("Blocked", "محظور")}</span>}
+            {/* Your own live presence (was a hard-coded "Online"). */}
+            {user?.id && (
+              <span className="ix-online" title={tx("Your status", "حالتك")}>
+                <PresenceDot status={statusOf(user.id)} size={7} />
+                {presenceLabel(statusOf(user.id), tx)}
+              </span>
+            )}
           </div>
           <div
             className="ix-conv-sub"
@@ -1684,9 +1777,16 @@ function ConversationPane({
             preview={conv.preview}
             lang={lang}
           />
-          <button className="btn ghost icon">
-            <IconMore w={16} />
-          </button>
+          <ConversationMoreMenu
+            key={`more-${conv.id}`}
+            conv={conv}
+            contactBlocked={contactBlocked}
+            live={live}
+            onChanged={() => void onConversationChanged()}
+            onContactChanged={onContactsChanged}
+            onOrderCreated={onOrderCreated}
+            tx={tx}
+          />
         </div>
       </div>
       {conv.adSource && (
@@ -1716,7 +1816,7 @@ function ConversationPane({
             tx={tx}
             scrollerRef={scrollerRef}
             refreshToken={`${conv.updatedAt ?? ""}|${messages.length}`}
-            renderMessage={(m) => <Bubble m={m} />}
+            renderMessage={renderBubble}
             dayLabel={(iso) => dayLabel(iso, lang, tx)}
             onChanged={() => void onConversationChanged()}
           />
@@ -1760,6 +1860,24 @@ function ConversationPane({
             const label = m.createdAt ? dayLabel(m.createdAt, lang, tx) : "";
             const prev = i > 0 ? timeline[i - 1] : null;
             const prevLabel = prev?.createdAt ? dayLabel(prev.createdAt, lang, tx) : "";
+            if (isTimelineEventItem(m)) {
+              const ev = m.timelineEvent;
+              return (
+                <Fragment key={`ev-${ev.id}`}>
+                  {label && label !== prevLabel && (
+                    <div className="day-divider">
+                      <span>{label}</span>
+                    </div>
+                  )}
+                  <div className="ix-sys-event" role="note" data-event-type={ev.type}>
+                    <span dir="auto">{formatTimelineEvent(ev, eventCtx)}</span>
+                    <span className="ix-sys-event-time">
+                      {new Date(ev.at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+                </Fragment>
+              );
+            }
             const isNote = "authorUserId" in m;
             return (
               <Fragment key={isNote ? `note-${m.id}` : `msg-${m.metaMessageId ?? `${m.createdAt ?? ""}|${m.from}|${i}`}`}>
@@ -1777,7 +1895,7 @@ function ConversationPane({
                     timeLabel={m.createdAt ? new Date(m.createdAt).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) : ""}
                   />
                 ) : (
-                  <Bubble m={m} />
+                  renderBubble(m)
                 )}
               </Fragment>
             );
@@ -1811,6 +1929,18 @@ function ConversationPane({
       </details>
 
       <div className="ix-composer-bar" style={{ padding: "12px 18px 16px", borderTop: "1px solid var(--line-soft)" }}>
+        {/* respond.io parity: "<AI> is handling this" + Take over / Hand back (renders only while the AI is on). */}
+        {!live && conv.aiEnabled && (
+          <div style={{ marginBottom: 8, display: "grid" }}>
+            <TakeoverBanner
+              conversation={{ id: conv.id, aiEnabled: conv.aiEnabled ?? null, aiPausedAt: conv.aiPausedAt ?? null, assigneeId: conv.assigneeId ?? null }}
+              onChange={() => void onConversationChanged()}
+            />
+          </div>
+        )}
+        {/* The window hint (HUMAN_AGENT / templates only / closed); WhatsApp's
+            template-only state keeps its own callout with "Use template" below. */}
+        {!waCallout && <MessagingWindowBadge window={conv.window} channel={conv.channel} tx={tx} variant="composer" />}
         {!waBlocked && saved.strip}
         {saved.slashMenu}
         <div className="ix-composer">
@@ -1843,11 +1973,13 @@ function ConversationPane({
             placeholder={
               !canCompose
                 ? noPermCompose
-                : waBlocked
+                : waCallout
                 ? tx(
                     "Pick a template above to message outside the 24h window.",
                     "اختر قالبًا أعلاه للمراسلة خارج نافذة الـ24 ساعة.",
                   )
+                : waBlocked
+                ? tx("Free-text replies are not possible right now.", "لا يمكن إرسال رد نصي حر الآن.")
                 : tx("Type a reply…", "اكتب ردًّا…")
             }
             style={{
@@ -1879,7 +2011,7 @@ function ConversationPane({
               {sendError}
             </div>
           )}
-          {waBlocked && (
+          {waCallout && (
             <div
               style={{
                 marginTop: 6,
@@ -1984,7 +2116,15 @@ function ConversationPane({
               <IconAttach w={14} />
             </button>
             {supportsTemplates(conv) && (
-              <button className="btn ghost icon sm" aria-label={tx("Template", "قالب")}>
+              // Opens the same approved-template flow as the 24h-window callout (works in and out of the window).
+              <button
+                type="button"
+                className="btn ghost icon sm"
+                aria-label={tx("Send a template", "إرسال قالب")}
+                title={!canCompose ? noPermCompose : channelDown ? channelDownText : tx("Send a template", "إرسال قالب")}
+                disabled={!canCompose || channelDown}
+                onClick={() => setTemplatePickerOpen(true)}
+              >
                 <IconTemplate w={14} />
               </button>
             )}
@@ -2046,6 +2186,11 @@ function ConversationPane({
         .day-divider span { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); padding: 2px 10px;
           border: 1px solid var(--line-soft); border-radius: 999px; background: var(--bg-elev); }
         @keyframes aram-spin { to { transform: rotate(360deg); } }
+        .ix-sys-event { display: flex; justify-content: center; align-items: baseline; gap: 8px; margin: 2px auto;
+          max-width: 80%; font-size: 11.5px; color: var(--ink-3); text-align: center; }
+        .ix-sys-event > span:first-child { padding: 2px 10px; border-radius: 999px; background: var(--bg-elev);
+          border: 1px dashed var(--line-soft); }
+        .ix-sys-event-time { font-family: var(--font-mono); font-size: 10px; color: var(--ink-4); }
       `}</style>
 
       <MediaPicker
@@ -2441,17 +2586,16 @@ const SectionLabel = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
-function ContactRightRail({ conv, contactById, onContactsChanged, tx }: ContactRightRailProps) {
+function ContactRightRail({ conv, contactById, onContactsChanged, ordersReloadKey, tx }: ContactRightRailProps) {
   const contact = contactById.get(conv.contactId);
   const { t: tweaks } = useTweaks();
   const lang = tweaks.lang;
-
-  const lifecycleStages: string[] = [
-    tx("Lead", "عميل محتمل"),
-    tx("Qualified", "مؤهل"),
-    tx("Customer", "عميل"),
-    tx("Repeat", "متكرر"),
-  ];
+  const { can } = usePermissions();
+  // Live FB/IG threads carry a synthetic contact (no DB row): no lifecycle or orders.
+  const realContact = !!contact && !isLiveThreadId(conv.id) && contact.industry !== "facebook-dm" && contact.industry !== "instagram-dm";
+  const canOrder = can("contacts.update");
+  const [orderOpen, setOrderOpen] = useState(false);
+  const [ordersBump, setOrdersBump] = useState(0);
 
   return (
     <aside
@@ -2495,10 +2639,14 @@ function ContactRightRail({ conv, contactById, onContactsChanged, tx }: ContactR
         )}
       </div>
 
-      <button className="btn" style={{ width: "100%" }}>
-        <IconPhone w={13} />
-        {tx("Call", "اتصال")}
-      </button>
+      {/* Calls are deferred: shown disabled so nobody clicks a dead button. */}
+      <span title={tx("Calling is coming soon", "الاتصال قريبًا")} style={{ display: "block" }}>
+        <button type="button" className="btn" style={{ width: "100%" }} disabled aria-disabled="true">
+          <IconPhone w={13} />
+          {tx("Call", "اتصال")}
+          <span className="muted" style={{ fontSize: 10.5 }}>· {tx("coming soon", "قريبًا")}</span>
+        </button>
+      </span>
 
       <div>
         <SectionLabel>{tx("Notes", "الملاحظات")}</SectionLabel>
@@ -2507,23 +2655,46 @@ function ContactRightRail({ conv, contactById, onContactsChanged, tx }: ContactR
         </div>
       </div>
 
-      <div>
-        <SectionLabel>{tx("Lifecycle", "المرحلة")}</SectionLabel>
-        <div style={{ display: "flex", gap: 4, marginTop: 10 }}>
-          {lifecycleStages.map((s, i) => (
-            <div key={s} className={`ix-stage-seg ${i <= 2 ? "on" : ""}`.trim()} title={s} />
-          ))}
+      {/* respond.io parity: the workspace lifecycle stages (was a static, fake 4-step bar). */}
+      {realContact && contact && (
+        <div>
+          <SectionLabel>{tx("Lifecycle", "المرحلة")}</SectionLabel>
+          <div style={{ marginTop: 8 }}>
+            <LifecycleMenu
+              key={contact.id}
+              contactId={contact.id}
+              value={contact.lifecycle}
+              conversationId={conv.id}
+              onChange={() => onContactsChanged()}
+            />
+          </div>
         </div>
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 7 }}>
-          <span style={{ fontSize: 10.5, color: "var(--ink-4)" }}>{lifecycleStages[0]}</span>
-          <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--accent)" }}>
-            {lifecycleStages[2]}
-          </span>
-          <span style={{ fontSize: 10.5, color: "var(--ink-4)" }}>
-            {lifecycleStages[lifecycleStages.length - 1]}
-          </span>
+      )}
+
+      {realContact && contact && (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <SectionLabel>{tx("Orders", "الطلبات")}</SectionLabel>
+            <span title={canOrder ? undefined : tx(NO_PERMISSION_EN, NO_PERMISSION_AR)} style={{ display: "inline-flex" }}>
+              <button type="button" className="btn ghost sm" disabled={!canOrder} onClick={() => setOrderOpen(true)}>
+                + {tx("Record order", "تسجيل طلب")}
+              </button>
+            </span>
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <OrdersList contactId={contact.id} tx={tx} reloadKey={ordersReloadKey + ordersBump} />
+          </div>
+          {orderOpen && canOrder && (
+            <RecordOrderDialog
+              contactId={contact.id}
+              conversationId={conv.id}
+              onCreated={() => setOrdersBump((n) => n + 1)}
+              onClose={() => setOrderOpen(false)}
+              tx={tx}
+            />
+          )}
         </div>
-      </div>
+      )}
 
       {contact && contact.industry !== "facebook-dm" && (
         <LinkedItemsCard contactId={contact.id} lang={lang} tx={tx} />
@@ -2790,6 +2961,10 @@ function InboxImpl() {
   const [ticketBanner, setTicketBanner] = useState<{ number: number; visible: boolean } | null>(
     null,
   );
+  // respond.io parity: live presence (this browser's heartbeat runs while the inbox is open).
+  const { statusOf } = usePresence({ heartbeat: true });
+  // Bumped when an order is recorded from the thread's ⋯ menu (the side panel's orders list reloads).
+  const [ordersReloadKey, setOrdersReloadKey] = useState(0);
 
   // ─── Data ──────────────────────────────────────────────────────────────
   // Realtime push (socket.io) keeps the inbox in sync; the polls below are a
@@ -3274,6 +3449,9 @@ function InboxImpl() {
       { id: `member:${AI_MEMBER}` as ViewId, label: tx("AI agent", "وكيل الذكاء الاصطناعي"), count: counts[`member:${AI_MEMBER}`] ?? 0, icon: avatarIcon("AI", true) },
     ];
     const more: ViewEntry[] = [
+      // respond.io parity: conversations I collaborate on, and the snoozed ones (hidden from the views above).
+      { id: "collaborating", label: tx("Collaborating", "أتعاون فيها"), count: counts.collaborating },
+      { id: "snoozed", label: tx("Snoozed", "مؤجّلة"), count: counts.snoozed },
       { id: "unread", label: tx("Unread", "غير مقروءة"), count: counts.unread },
       { id: "pending", label: tx("Pending customer", "بانتظار العميل"), count: counts.pending },
       { id: "closed", label: tx("Closed", "مغلقة"), count: counts.closed },
@@ -3580,6 +3758,8 @@ function InboxImpl() {
         ...baseMsgs,
         ...stillPending.map((p) => ({
           from: "human" as const,
+          // The viewer's own just-sent reply (the bubble names its sender).
+          sentById: user?.id ?? null,
           t: new Date(p.at).toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",
@@ -3666,6 +3846,7 @@ function InboxImpl() {
     activeQ.data,
     pendingByConv,
     conversations,
+    user?.id,
   ]);
 
   const activeContact = active ? contactById.get(active.contactId) : undefined;
@@ -3785,6 +3966,7 @@ function InboxImpl() {
                 ? fbConvsQ.refetch
                 : igConvsQ.refetch
           }
+          statusOf={statusOf}
           tx={tx}
         />
       </div>
@@ -3900,6 +4082,9 @@ function InboxImpl() {
             autoAttempted: autoImportAttempted(active.id),
           })}
           onRetryHistory={() => void runHistoryImport(active.id)}
+          statusOf={statusOf}
+          onContactsChanged={() => void contactsQ.refetch()}
+          onOrderCreated={() => setOrdersReloadKey((n) => n + 1)}
           lang={t.lang}
           tx={tx}
         />
@@ -3976,6 +4161,7 @@ function InboxImpl() {
               conv={active}
               contactById={contactById}
               onContactsChanged={contactsQ.refetch}
+              ordersReloadKey={ordersReloadKey}
               tx={tx}
             />
           ) : (

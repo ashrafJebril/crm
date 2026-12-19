@@ -2,6 +2,7 @@ import { aiOnForNewConversation } from "../agent/answer-all";
 import {
   BadRequestException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -54,6 +55,7 @@ import { applyTemplateProviderStatus } from "../templates/templates.service";
 import { sentByData } from "../conversations/message-sender";
 import { AgentReplyGate } from "../agent/agent-reply-gate";
 import { LoyaltyOtpLedger } from "./loyalty-otp-ledger";
+import { CONVERSATION_STATE, type ConversationStateContract } from "../parity/parity-contracts";
 
 /**
  * Zernio integration — one provider for Facebook, Instagram, WhatsApp, TikTok
@@ -147,6 +149,9 @@ export class ZernioService {
     // Loyalty OTP (IntegrationsModule): codes sent for the loyalty platform
     // keep their statuses to themselves. Absent in hand-built specs.
     @Optional() private readonly otpLedger?: LoyaltyOtpLedger,
+    // respond.io parity (global RoutingModule): session state, the auto-close
+    // anchor and the blocked check. Absent in hand-built specs.
+    @Optional() @Inject(CONVERSATION_STATE) private readonly convState?: ConversationStateContract,
   ) {
     this.channels = channelResolver ?? new ChannelResolver(prisma);
     this.tracker = tracker ?? new RecipientTrackerService(prisma);
@@ -1755,6 +1760,8 @@ export class ZernioService {
       conversationId: conv.id,
     });
     await this.pipelineAutomation.onOutboundReply(workspaceId, conv.contactId);
+    // respond.io parity: a staff send anchors the auto-close timer.
+    await this.convState?.onStaffOutbound(workspaceId, conv.id, { userId: actorId ?? null });
     return { ok: true, id };
   }
 
@@ -1918,6 +1925,8 @@ export class ZernioService {
     // Replying counts as making contact — moves the auto-created ticket
     // new → contacted (no-op when nothing sits in 'new'). Never throws.
     await this.pipelineAutomation.onOutboundReply(workspaceId, conv.contactId);
+    // respond.io parity: a staff (not AI) send anchors the auto-close timer.
+    if (from === "human") await this.convState?.onStaffOutbound(workspaceId, conv.id, { userId: actorId ?? null });
     // SP-28: `messageId` is the stored Message row (the l auto-reply meters it).
     return { ok: true, id, messageId: (stored as { id?: string } | null)?.id ?? null };
   }
@@ -2878,18 +2887,23 @@ export class ZernioService {
 
     // Conversation key (SP-19): (workspace, contact, channelId). A legacy
     // null-channel thread is adopted only by the channel it resolves to.
+    // respond.io parity: a blocked contact's message is stored but adds no
+    // unread and triggers nothing (no workflow, automation or AI reply).
+    let blocked = !isOutbound && !!(contact as { blockedAt?: Date | null }).blockedAt;
+    let convCreated = false;
     let conv = await this.channels.findOrAdoptConversation(workspaceId, contact.id, {
       id: channelId,
       kind: channel,
     });
     if (!conv) {
+      convCreated = true;
       conv = await this.prisma.conversation.create({
         data: {
           aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
           workspaceId,
           contactId: contact.id,
           channelId,
-          unread: isOutbound ? 0 : 1,
+          unread: isOutbound || blocked ? 0 : 1,
           pinned: false,
           lastAt: "now",
           lastFrom: from,
@@ -2913,8 +2927,8 @@ export class ZernioService {
           preview: text.slice(0, 140),
           lastAt: "now",
           lastFrom: from,
-          // Our own replies don't add to the unread pile.
-          ...(isOutbound ? {} : { unread: { increment: 1 } }),
+          // Our own replies (and a blocked contact's) don't add to the unread pile.
+          ...(isOutbound || blocked ? {} : { unread: { increment: 1 } }),
           // Backfill rows that predate externalId (or repair a stale one).
           ...(zernioConvId && conv.externalId !== zernioConvId
             ? { externalId: zernioConvId }
@@ -2965,6 +2979,27 @@ export class ZernioService {
       conversationId: conv.id,
     });
     if (!isOutbound) await this.channels.touchInbound(channelId);
+
+    // respond.io parity: session state after every stored customer message
+    // (opened / reopened / unsnoozed, lastIncomingAt); a reply the business
+    // typed in the phone app anchors the auto-close timer like an inbox send.
+    if (!isOutbound && this.convState) {
+      const st = await this.convState.onInbound(workspaceId, conv.id, {
+        created: convCreated,
+        source: "contact",
+        messageId: created?.id ?? null,
+        firstMessage: convCreated ? text : null,
+      });
+      blocked = blocked || st.blocked;
+    } else if (
+      isOutbound &&
+      evt.message?.direction === "outgoing" &&
+      !evt.message?.sentVia &&
+      !evt.message?.automationId
+    ) {
+      await this.convState?.onStaffOutbound(workspaceId, conv.id, {});
+    }
+    if (blocked) return;
 
     // SP-12: a customer message may be a reply to a campaign sent from this
     // number within 72 h. The attributor never throws.

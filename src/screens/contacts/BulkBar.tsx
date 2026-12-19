@@ -4,6 +4,8 @@ import type { Lang, Pipeline, Segment, TeamMember } from "@/lib/types";
 import { IconArchive, IconTag } from "@/icons";
 import { Popover } from "../inbox/Popover";
 import { usePermissions, NO_PERMISSION_AR, NO_PERMISSION_EN } from "@/auth/usePermissions";
+import { groupStages, stageLabel } from "./lifecycle";
+import { useLifecycleStages } from "../inbox/parity/useLifecycleStages";
 
 export type BulkAction =
   | { op: "removeTags" }
@@ -11,7 +13,12 @@ export type BulkAction =
   | { op: "setOptOut"; value: boolean }
   | { op: "setNotALead"; value: boolean }
   | { op: "addToPipeline"; pipelineId: string; stageId?: string }
-  | { op: "addToGroup"; segmentId: string };
+  | { op: "addToGroup"; segmentId: string }
+  /** respond.io parity: every contact goes through the stage service (history + trigger). */
+  | { op: "setLifecycle"; lifecycle: string | null };
+
+/** Server cap for "Set lifecycle". */
+export const LIFECYCLE_BULK_CAP = 1000;
 
 interface Props {
   tx: Tx;
@@ -58,6 +65,9 @@ export function BulkBar(p: Props) {
   const showSelectAll = p.pageAllSelected && p.totalMatching > p.count && !p.selectingAll && !p.truncated;
   const nameOf = (a: string, b: string | null | undefined) => (lang === "ar" ? b || a : a);
   const overPipelineCap = p.count > PIPELINE_BULK_CAP;
+  const overLifecycleCap = p.count > LIFECYCLE_BULK_CAP;
+  const { stages } = useLifecycleStages();
+  const { active: activeStages, lost: lostStages } = groupStages(stages);
   const pipelineCapMsg = tx(
     "Add to pipeline works on up to 500 contacts at a time.",
     "الإضافة إلى المسار متاحة لـ ٥٠٠ جهة اتصال كحد أقصى في كل مرة.",
@@ -114,6 +124,25 @@ export function BulkBar(p: Props) {
                 {o.name}
               </button>
             ))}
+          </div>
+        )}
+      </Popover>
+
+      <Popover role="dialog" disabled={p.busy || !canUpdate || overLifecycleCap || !stages} ariaLabel={tx("Set lifecycle", "تعيين المرحلة")} triggerClassName="btn sm" panelStyle={PANEL}
+        title={!canUpdate ? noPerm : overLifecycleCap ? tx("Set lifecycle works on up to 1000 contacts at a time.", "تعيين المرحلة متاح لـ ١٠٠٠ جهة اتصال كحد أقصى في كل مرة.") : undefined}
+        trigger={tx("Set lifecycle", "تعيين المرحلة")}>
+        {(close) => (
+          <div style={{ display: "grid", gap: 2 }}>
+            {[...activeStages, ...lostStages].map((s) => (
+              <button key={s.key} type="button" dir="auto" className="btn ghost sm" style={{ justifyContent: "flex-start" }}
+                onClick={() => { close(); p.onAction({ op: "setLifecycle", lifecycle: s.key }); }}>
+                {stageLabel(tx, stages, s.key)}
+              </button>
+            ))}
+            <button type="button" className="btn ghost sm" style={{ justifyContent: "flex-start" }}
+              onClick={() => { close(); p.onAction({ op: "setLifecycle", lifecycle: null }); }}>
+              {tx("Clear stage", "إزالة المرحلة")}
+            </button>
           </div>
         )}
       </Popover>

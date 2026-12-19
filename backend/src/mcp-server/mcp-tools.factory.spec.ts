@@ -110,17 +110,17 @@ describe("McpToolsFactory", () => {
     expect(result).toEqual([{ id: "c1" }]);
   });
 
-  it("create_contact forwards the dto", async () => {
+  it("create_contact forwards the dto with the AI as the actor", async () => {
     contacts.create.mockResolvedValue({ id: "c2" });
     const input = { name: "Sara", industry: "retail", lifecycle: "lead", source: "wa" };
     await tools("ws1").create_contact.execute!(input, {} as never);
-    expect(contacts.create).toHaveBeenCalledWith("ws1", input);
+    expect(contacts.create).toHaveBeenCalledWith("ws1", input, { actor: { type: "ai" } });
   });
 
-  it("update_contact strips id from the update payload", async () => {
+  it("update_contact strips id from the update payload and records the AI as the lifecycle actor", async () => {
     contacts.update.mockResolvedValue({ id: "c1" });
     await tools("ws1").update_contact.execute!({ id: "c1", lifecycle: "customer" }, {} as never);
-    expect(contacts.update).toHaveBeenCalledWith("ws1", "c1", { lifecycle: "customer" });
+    expect(contacts.update).toHaveBeenCalledWith("ws1", "c1", { lifecycle: "customer" }, { actor: { type: "ai" } });
   });
 
   it("two different workspaceIds produce independently-scoped tool sets", async () => {

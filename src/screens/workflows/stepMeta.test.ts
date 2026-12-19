@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTx } from "@/lib/tx";
-import type { WorkflowStep, WorkflowStepGraph } from "@/lib/types";
+import type { WorkflowStep, WorkflowStepGraph } from "./types";
 import {
   countIssues,
   renderSample,
@@ -112,5 +112,148 @@ describe("variables", () => {
 
   it("fills a preview with sample values", () => {
     expect(renderSample("Hi {{trigger.contact.name}} from {{unknown.path}}")).toBe("Hi Lina from [unknown.path]");
+  });
+});
+
+// ── respond.io parity steps and triggers ─────────────────────────────────────
+
+describe("validateStep (parity steps)", () => {
+  const v = (step: WorkflowStep, graph?: WorkflowStepGraph) => validateStep(step, tx, graph);
+
+  it("caps a wait at 7 days", () => {
+    expect(v({ id: "d", type: "delay", config: { amount: 7, unit: "days" } })).toBeNull();
+    expect(v({ id: "d", type: "delay", config: { amount: 8, unit: "days" } })).toMatch(/7 days/);
+    expect(v({ id: "d", type: "delay", config: { amount: 30, unit: "seconds" } })).toBeNull();
+  });
+
+  it("needs a team member or team when assigning to one", () => {
+    expect(v({ id: "a", type: "assign", config: { target: "user" } })).toBe("Pick a team member");
+    expect(v({ id: "a", type: "assign", config: { target: "team", teamId: "" } })).toBe("Pick a team");
+    expect(v({ id: "a", type: "assign", config: { target: "ai" } })).toBeNull();
+    expect(v({ id: "a", type: "assign", config: { target: "unassign" } })).toBeNull();
+  });
+
+  it("checks the jump target exists in the graph", () => {
+    const jump: WorkflowStep = { id: "j", type: "jump_to", config: { stepId: "a", maxJumps: 3 } };
+    const g: WorkflowStepGraph = { entry: "a", steps: { a: { id: "a", type: "send_whatsapp", config: { message: "x" }, next: "j" }, j: jump } };
+    expect(v(jump, g)).toBeNull();
+    expect(v({ ...jump, config: { stepId: "gone", maxJumps: 3 } }, g)).toBe("The jump target was deleted");
+    expect(v({ ...jump, config: { stepId: "", maxJumps: 3 } })).toMatch(/Pick the step/);
+    expect(v({ ...jump, config: { stepId: "a", maxJumps: 11 } }, g)).toMatch(/1 to 10/);
+  });
+
+  it("validates HTTP requests", () => {
+    const base: WorkflowStep = { id: "h", type: "http_request", config: { method: "POST", url: "https://api.test/x" } };
+    expect(v(base)).toBeNull();
+    expect(v({ ...base, config: { method: "POST", url: "" } })).toBe("Enter the URL");
+    expect(v({ ...base, config: { method: "POST", url: "ftp://x" } })).toMatch(/http/);
+    expect(v({ ...base, config: { method: "POST", url: "https://x", headers: [{ key: "", value: "1" }] } })).toMatch(/header/);
+    expect(v({ ...base, config: { method: "POST", url: "https://x", mappings: [{ path: "id", var: "orderId" }] } })).toMatch(/\$/);
+    expect(v({ ...base, config: { method: "POST", url: "https://x", mappings: [{ path: "$.id", var: "orderId" }] } })).toBeNull();
+  });
+
+  it("validates questions", () => {
+    const q: WorkflowStep = { id: "q", type: "ask_question", config: { text: "Size?", type: "choice", options: ["S", "M"], timeoutMinutes: 60 } };
+    expect(v(q)).toBeNull();
+    expect(v({ ...q, config: { ...q.config, options: ["S"] } })).toMatch(/two options/);
+    expect(v({ ...q, config: { ...q.config, options: ["S", "x".repeat(21)] } })).toMatch(/20 characters/);
+    expect(v({ ...q, config: { ...q.config, timeoutMinutes: 0 } })).toMatch(/7 days/);
+    expect(v({ ...q, config: { ...q.config, saveTo: { kind: "var", key: "1bad" } } })).toMatch(/variable name/);
+  });
+
+  it("validates date and time checks", () => {
+    const d: WorkflowStep = { id: "t", type: "date_time", config: { timezone: "Asia/Amman", mode: "business_hours", hours: { sun: [{ from: "09:00", to: "17:00" }] } } };
+    expect(v(d)).toBeNull();
+    expect(v({ ...d, config: { timezone: "Mars/Base", mode: "business_hours", hours: { sun: [{ from: "09:00", to: "17:00" }] } } })).toMatch(/time zone/);
+    expect(v({ ...d, config: { timezone: "Asia/Amman", mode: "business_hours", hours: {} } })).toMatch(/at least one day/);
+    expect(v({ ...d, config: { timezone: "UTC", mode: "date_range", from: "2027-01-02T10:00", to: "2027-01-01T10:00" } })).toMatch(/before/);
+  });
+
+  it("validates branches", () => {
+    const b: WorkflowStep = { id: "b", type: "branch", config: { branches: [{ id: "x", label: "VIP", match: "all", conditions: [] }] } };
+    expect(v(b)).toMatch(/needs a condition/);
+    expect(
+      v({ ...b, config: { branches: [{ id: "x", label: "VIP", match: "all", conditions: [{ category: "tag", operator: "has_any", value: ["vip"] }] }] } }),
+    ).toBeNull();
+    expect(v({ ...b, config: { branches: [] } })).toMatch(/at least one/);
+  });
+
+  it("validates the CRM and integration steps", () => {
+    expect(v({ id: "l", type: "update_lifecycle", config: { key: "" } })).toBe("Pick a stage");
+    expect(v({ id: "l", type: "update_lifecycle", config: { key: null } })).toBeNull();
+    expect(v({ id: "c", type: "send_capi_event", config: { eventName: "Purchase", value: "" } })).toMatch(/purchase value/);
+    expect(v({ id: "c", type: "send_capi_event", config: { eventName: "Lead" } })).toBeNull();
+    expect(v({ id: "o", type: "create_order", config: { value: "" } })).toMatch(/order value/);
+    expect(v({ id: "n", type: "add_comment", config: { text: " " } })).toMatch(/empty/);
+    expect(v({ id: "w", type: "trigger_workflow", config: { workflowId: "" } })).toMatch(/workflow/);
+  });
+
+  it("accepts several field updates, standard and custom", () => {
+    const step: WorkflowStep = {
+      id: "u",
+      type: "update_data",
+      config: { operation: "update_contact_field", fields: [{ field: "email", value: "{{vars.email}}" }, { field: "custom:plan", value: "gold" }] },
+    };
+    expect(v(step)).toBeNull();
+    expect(v({ ...step, config: { operation: "update_contact_field", fields: [] } })).toMatch(/Add a field/);
+    expect(v({ ...step, config: { operation: "update_contact_field", fields: [{ field: "", value: "x" }] } })).toMatch(/every row/);
+  });
+});
+
+describe("parity triggers", () => {
+  it("validates generic trigger conditions and the webhook mapping", () => {
+    expect(validateTrigger("conversation_opened", { conditions: [{ path: "", operator: "equals", value: "x" }] }, tx)).toMatch(/field path/);
+    expect(validateTrigger("conversation_opened", { conditions: Array.from({ length: 11 }, () => ({ path: "a", operator: "exists" })) }, tx)).toMatch(/10/);
+    expect(validateTrigger("webhook", { identifier: { type: "phone", path: "" } }, tx)).toMatch(/JSON path/);
+    expect(validateTrigger("webhook", { variables: [{ path: "$.order.id", var: "orderId" }] }, tx)).toBeNull();
+    expect(validateTrigger("order_created", { minValue: "abc" }, tx)).toMatch(/number/);
+    expect(validateTrigger("order_created", { minValue: 10 }, tx)).toBeNull();
+  });
+
+  it("summarizes every parity trigger without crashing", () => {
+    for (const [type, config] of [
+      ["conversation_opened", { sources: ["contact"] }],
+      ["conversation_closed", { categoryNames: ["Lost"] }],
+      ["contact_tag_updated", { tags: ["vip"], action: "added" }],
+      ["contact_field_updated", { fields: ["email"] }],
+      ["lifecycle_updated", { stages: ["customer"] }],
+      ["click_to_chat_ad", { adIds: ["123"] }],
+      ["order_created", { minValue: 10 }],
+      ["manual", {}],
+      ["shortcut", {}],
+    ] as const) {
+      expect(summarizeTrigger(type, config as Record<string, unknown>, ctx)).toBeTruthy();
+    }
+  });
+});
+
+describe("variablesFor (parity outputs)", () => {
+  it("offers answers and saved variables from earlier steps only", () => {
+    const graph: WorkflowStepGraph = {
+      entry: "q",
+      steps: {
+        q: { id: "q", type: "ask_question", config: { text: "Email?", type: "email", saveTo: { kind: "var", key: "email" }, timeoutMinutes: 60 }, next: "h" },
+        h: { id: "h", type: "http_request", config: { method: "GET", url: "https://x", saveStatusAs: "code", mappings: [{ path: "$.id", var: "crmId" }] }, next: "m" },
+        m: { id: "m", type: "send_whatsapp", config: { message: "" } },
+      },
+    };
+    const atM = variablesFor("manual", graph, "m", tx).map((x) => x.path);
+    expect(atM).toEqual(expect.arrayContaining(["steps.q.answer", "vars.email", "steps.h.status", "vars.code", "vars.crmId"]));
+    const atH = variablesFor("manual", graph, "h", tx).map((x) => x.path);
+    expect(atH).toContain("vars.email");
+    expect(atH).not.toContain("vars.crmId");
+  });
+
+  it("adds webhook variables from the trigger mapping", () => {
+    const paths = variablesFor("webhook", { entry: null, steps: {} }, null, tx, { variables: [{ path: "$.order.id", var: "orderId" }] }).map((x) => x.path);
+    expect(paths).toContain("vars.orderId");
+  });
+});
+
+describe("countIssues (limits)", () => {
+  it("counts going over 100 steps as an issue", () => {
+    const steps: Record<string, WorkflowStep> = {};
+    for (let i = 0; i < 101; i++) steps[`s${i}`] = { id: `s${i}`, type: "send_whatsapp", config: { message: "x" }, next: i < 100 ? `s${i + 1}` : undefined };
+    expect(countIssues({ entry: "s0", steps }, "manual", {}, tx)).toBe(1);
   });
 });

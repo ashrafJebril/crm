@@ -196,3 +196,41 @@ describe("inbox views: a linked view= is validated like a remembered one", () =>
     expect(availableViewOrNull(null, ctxL)).toBeNull();
   });
 });
+
+describe("inbox views: snoozed and collaborating (respond.io parity)", () => {
+  const c2: FilterCtx = { ...ctx, now: NOW };
+  const later = new Date(NOW + 3600_000).toISOString();
+  const list = [
+    mk({ id: "a", snoozedUntil: later }),
+    mk({ id: "b", snoozedUntil: ago(10) }), // the snooze already ended
+    mk({ id: "c", collaboratorIds: ["me"] }),
+    mk({ id: "d", collaboratorIds: ["me"], status: "closed" }),
+    mk({ id: "e", collaboratorIds: ["me"], snoozedUntil: later, assigneeId: "me" }),
+    mk({ id: "f", collaboratorIds: ["someone"] }),
+  ];
+  const ids = (v: ViewId) => list.filter((c) => matchesView(c, v, c2)).map((c) => c.id).join("");
+
+  it("a snoozed conversation leaves the working views and shows under Snoozed", () => {
+    expect(ids("snoozed")).toBe("ae");
+    expect(ids("open")).toBe("bcf");
+    expect(ids("unassigned")).toBe("bcf");
+    expect(ids("needs-reply")).toBe("bcf");
+    expect(ids("mine")).toBe("");
+    expect(ids("channel:whatsapp")).toBe("bcf");
+    expect(ids("all")).toBe("abcdef");
+  });
+
+  it("Collaborating lists open, unsnoozed conversations I collaborate on", () => {
+    expect(ids("collaborating")).toBe("c");
+    expect(matchesView(mk({ id: "t_x", collaboratorIds: ["me"] }), "collaborating", c2)).toBe(false);
+    expect(matchesView(mk({ collaboratorIds: ["me"] }), "collaborating", { ...c2, meId: "" })).toBe(false);
+  });
+
+  it("parses and counts the new views", () => {
+    expect(parseView("snoozed")).toBe("snoozed");
+    expect(parseView("collaborating")).toBe("collaborating");
+    const counts = viewCounts(list, c2, ["whatsapp"], []);
+    expect(counts.snoozed).toBe(2);
+    expect(counts.collaborating).toBe(1);
+  });
+});

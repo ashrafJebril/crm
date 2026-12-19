@@ -2,9 +2,11 @@ import { aiOnForNewConversation } from "../agent/answer-all";
 import {
   BadRequestException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { redactUrl } from "../common/redact-url";
@@ -12,6 +14,10 @@ import { decryptSecret } from "../common/token-crypto";
 import { MediaService } from "../media/media.service";
 import { isoOrNull, newestMessageInfo, withExpansionFallback } from "./newest-message";
 import { sentByData } from "../conversations/message-sender";
+import { CONVERSATION_STATE, type ConversationStateContract } from "../parity/parity-contracts";
+import { dmSendPolicy } from "../common/meta-send-window";
+import { policyFields, type SendPolicy } from "../conversations/messaging-window";
+import { upsertOutboundByMid } from "../common/meta-dedupe";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 
@@ -21,6 +27,8 @@ export class InstagramService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly media: MediaService,
+    // parity:routing contract (auto-close anchor on staff sends); absent → skipped.
+    @Optional() @Inject(CONVERSATION_STATE) private readonly state?: ConversationStateContract,
   ) {}
 
   async status(workspaceId: string) {
@@ -335,12 +343,15 @@ export class InstagramService {
   }
 
   /** Send an outbound DM to a specific IGSID without needing an existing
-   *  internal Conversation row. Mirrors the FB sendDirectMessage path. */
+   *  internal Conversation row. Mirrors the FB sendDirectMessage path.
+   *  parity:meta: window-aware (RESPONSE / HUMAN_AGENT / 409) when the
+   *  customer has a stored conversation, which then gets the sent message. */
   async sendDirectMessage(
     workspaceId: string,
     igsid: string,
     message: string,
     mediaId?: string,
+    opts: { automated?: boolean; actorId?: string | null } = {},
   ) {
     const { token } = await this.requireToken(workspaceId);
     const fb = await this.prisma.integration.findFirst({
@@ -349,41 +360,118 @@ export class InstagramService {
     if (!fb?.pageId) {
       throw new BadRequestException("Facebook Page is not connected");
     }
+    const conv = await this.storedConversation(workspaceId, igsid);
+    const { policy } = await dmSendPolicy(this.prisma, workspaceId, conv?.id ?? null, "instagram", {
+      automated: opts.automated,
+    });
     const url = `${GRAPH}/${fb.pageId}/messages?access_token=${encodeURIComponent(token)}`;
+    const sent = await this.postDm(url, workspaceId, igsid, message, mediaId, policy);
+    if (conv) {
+      await this.storeSent(workspaceId, conv.id, {
+        body: message && message.trim().length > 0 ? message : "[image]",
+        mid: sent.messageId ?? sent.imageMessageId ?? null,
+        attach: mediaId ?? null,
+        tag: policy.tag,
+        actorId: opts.automated ? null : (opts.actorId ?? null),
+      });
+      if (!opts.automated) await this.notifyStaffOutbound(workspaceId, conv.id, opts.actorId ?? null);
+    }
+    return { ok: true as const, messageId: sent.messageId, messagingType: policy.messagingType, tag: policy.tag };
+  }
 
-    // Same pattern as the FB send path — image and text go in separate calls.
+  /** The customer's stored Instagram conversation, if any. */
+  private async storedConversation(workspaceId: string, igsid: string): Promise<{ id: string } | null> {
+    const contact = await this.prisma.contact.findUnique({
+      where: { workspaceId_externalSource_externalId: { workspaceId, externalSource: "instagram", externalId: igsid } },
+      select: { id: true },
+    });
+    if (!contact) return null;
+    return this.prisma.conversation.findFirst({
+      where: { workspaceId, contactId: contact.id, channel: "instagram" },
+      select: { id: true },
+    });
+  }
+
+  /** Image first, then text (Meta's /messages takes one or the other per call). */
+  private async postDm(
+    url: string,
+    workspaceId: string,
+    recipient: string,
+    message: string,
+    mediaId: string | undefined,
+    policy: SendPolicy,
+  ): Promise<{ messageId?: string; imageMessageId?: string }> {
+    let imageMessageId: string | undefined;
     if (mediaId) {
       const imageUrl = await this.media.resolveExternalUrl(workspaceId, mediaId, 60 * 60);
-      await this.fetchJson<{ message_id?: string }>(url, {
+      const res = await this.fetchJson<{ message_id?: string }>(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          recipient: { id: igsid },
+          recipient: { id: recipient },
           message: {
             attachment: {
               type: "image",
               payload: { url: imageUrl, is_reusable: false },
             },
           },
-          messaging_type: "RESPONSE",
+          ...policyFields(policy),
         }),
       });
+      imageMessageId = res?.message_id;
     }
-
     let messageId: string | undefined;
     if (message && message.trim().length > 0) {
       const res = await this.fetchJson<{ message_id?: string; recipient_id?: string }>(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          recipient: { id: igsid },
+          recipient: { id: recipient },
           message: { text: message },
-          messaging_type: "RESPONSE",
+          ...policyFields(policy),
         }),
       });
-      messageId = res.message_id;
+      messageId = res?.message_id;
     }
-    return { ok: true as const, messageId };
+    return { messageId, imageMessageId };
+  }
+
+  /** Store a sent message once per mid (adopting its echo if that won the race). */
+  private async storeSent(
+    workspaceId: string,
+    conversationId: string,
+    m: { body: string; mid: string | null; attach: string | null; tag: string | null; actorId: string | null },
+  ): Promise<void> {
+    const now = new Date();
+    const t = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const sender = sentByData(m.actorId ?? undefined);
+    await upsertOutboundByMid(this.prisma, workspaceId, m.mid, {
+      create: {
+        workspaceId,
+        conversationId,
+        from: "human",
+        body: m.body,
+        t,
+        attach: m.attach,
+        metaMessageId: m.mid,
+        messagingTag: m.tag,
+        ...(m.mid ? { deliveryStatus: "sent", deliveryStatusAt: now } : {}),
+        ...sender,
+      },
+      adopt: { isEcho: false, messagingTag: m.tag, ...sender },
+    });
+    await this.prisma.conversation.update({
+      where: { id: conversationId },
+      data: { preview: m.body.slice(0, 140), lastAt: "now", lastFrom: "human", unread: 0 },
+    });
+  }
+
+  private async notifyStaffOutbound(workspaceId: string, conversationId: string, userId: string | null) {
+    try {
+      await this.state?.onStaffOutbound(workspaceId, conversationId, { userId });
+    } catch (e) {
+      this.log.warn(`onStaffOutbound failed conv=${conversationId}: ${(e as Error)?.message ?? "error"}`);
+    }
   }
 
   async deleteComment(workspaceId: string, commentId: string) {
@@ -582,6 +670,11 @@ export class InstagramService {
    * Send an outbound Instagram DM in an existing conversation.  Uses the
    * FB Page's `/messages` endpoint with platform=instagram routing.  Writes
    * the message into our own DB so the Inbox reflects it immediately.
+   *
+   * parity:meta: RESPONSE inside 24 h of the customer's last message,
+   * MESSAGE_TAG + HUMAN_AGENT for staff up to 7 days (stored in
+   * Message.messagingTag), a 409 after that; automations (`automated`) only
+   * inside 24 h. The row carries the mid, so Meta's echo of it is skipped.
    */
   async sendInConversation(
     workspaceId: string,
@@ -590,6 +683,7 @@ export class InstagramService {
     mediaId?: string,
     /** SP-11: the member sending from the inbox (Message.sentById). */
     actorId?: string,
+    opts: { automated?: boolean } = {},
   ) {
     const { token } = await this.requireToken(workspaceId);
 
@@ -609,68 +703,26 @@ export class InstagramService {
     if (!fb?.pageId) {
       throw new BadRequestException("Facebook Page is not connected");
     }
+    const { policy } = await dmSendPolicy(this.prisma, workspaceId, conversationId, "instagram", {
+      automated: opts.automated,
+    });
 
     const url = `${GRAPH}/${fb.pageId}/messages?access_token=${encodeURIComponent(token)}`;
-
-    if (mediaId) {
-      const imageUrl = await this.media.resolveExternalUrl(workspaceId, mediaId, 60 * 60);
-      await this.fetchJson<{ message_id?: string }>(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          recipient: { id: recipientIgsid },
-          message: {
-            attachment: {
-              type: "image",
-              payload: { url: imageUrl, is_reusable: false },
-            },
-          },
-          messaging_type: "RESPONSE",
-        }),
-      });
-    }
-
-    let messageId: string | undefined;
-    if (message && message.trim().length > 0) {
-      const res = await this.fetchJson<{ message_id?: string; recipient_id?: string }>(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          recipient: { id: recipientIgsid },
-          message: { text: message },
-          messaging_type: "RESPONSE",
-        }),
-      });
-      messageId = res.message_id;
-    }
+    const sent = await this.postDm(url, workspaceId, recipientIgsid, message, mediaId, policy);
 
     // Mirror into our DB so the UI updates immediately.
-    const now = new Date();
-    const t = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     const previewBody =
       message && message.trim().length > 0 ? message : "[image]";
-    await this.prisma.message.create({
-      data: {
-        workspaceId,
-        conversationId,
-        from: "human",
-        body: previewBody,
-        t,
-        attach: mediaId ?? null,
-        ...sentByData(actorId),
-      },
+    await this.storeSent(workspaceId, conversationId, {
+      body: previewBody,
+      mid: sent.messageId ?? sent.imageMessageId ?? null,
+      attach: mediaId ?? null,
+      tag: policy.tag,
+      actorId: opts.automated ? null : (actorId ?? null),
     });
-    await this.prisma.conversation.update({
-      where: { id: conversationId },
-      data: {
-        preview: previewBody.slice(0, 140),
-        lastAt: "now",
-        lastFrom: "human",
-        unread: 0,
-      },
-    });
+    if (!opts.automated) await this.notifyStaffOutbound(workspaceId, conversationId, actorId ?? null);
 
-    return { ok: true, messageId };
+    return { ok: true, messageId: sent.messageId, messagingType: policy.messagingType, tag: policy.tag };
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────

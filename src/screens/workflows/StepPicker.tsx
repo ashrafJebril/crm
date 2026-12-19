@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Tx } from "@/lib/tx";
-import type { WorkflowStepType } from "@/lib/types";
+import type { WorkflowStepType } from "./types";
 import { PICKER_SECTIONS, STEP_META } from "./stepMeta";
 import { StepIcon } from "./StepNode";
 

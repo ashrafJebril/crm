@@ -157,8 +157,10 @@ export function CustomFieldsCard({ tx, lang, contactId }: Props) {
                   id={inputId}
                   autoFocus
                   dir={f.type === "text" ? "auto" : "ltr"}
-                  inputMode={f.type === "number" ? "decimal" : undefined}
-                  placeholder={f.type === "date" ? "YYYY-MM-DD" : undefined}
+                  inputMode={f.type === "number" ? "decimal" : f.type === "email" ? "email" : f.type === "url" ? "url" : undefined}
+                  placeholder={
+                    f.type === "date" ? "YYYY-MM-DD" : f.type === "time" ? "HH:MM" : f.type === "url" ? "https://" : f.type === "email" ? "name@example.com" : undefined
+                  }
                   style={{ ...FIELD_INPUT, textAlign: "start" }}
                   value={raw}
                   onChange={(e) => setRaw(e.target.value)}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Tx } from "@/lib/tx";
-import type { Workflow } from "@/lib/types";
+import type { Workflow } from "./types";
 import { IconChev } from "@/icons";
 import { orderedStepIds } from "./graph";
 import { ExecutionsTab } from "./ExecutionsTab";

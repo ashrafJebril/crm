@@ -5,7 +5,8 @@ import { api } from "@/api/client";
 import { useFetch } from "@/api/useFetch";
 import { Modal } from "@/components/Modal";
 import { IconPlus } from "@/icons";
-import { LIFECYCLES, lifecycleLabel } from "./lifecycle";
+import { defaultStageKey, stageLabel, stageOptions } from "./lifecycle";
+import { useLifecycleStages } from "../inbox/parity/useLifecycleStages";
 
 const INPUT: CSSProperties = {
   width: "100%",
@@ -35,7 +36,10 @@ export function NewContactModal({ tx, onClose, onCreated }: Props) {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [ownerId, setOwnerId] = useState("");
-  const [lifecycle, setLifecycle] = useState("lead");
+  // null = untouched: the workspace's default stage once stages load.
+  const [picked, setLifecycle] = useState<string | null>(null);
+  const { stages } = useLifecycleStages();
+  const lifecycle = picked ?? defaultStageKey(stages);
   const [tags, setTags] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -120,8 +124,8 @@ export function NewContactModal({ tx, onClose, onCreated }: Props) {
           <div>
             <label className="mono" style={LABEL}>{tx("Lifecycle", "المرحلة")}</label>
             <select style={INPUT} value={lifecycle} onChange={(e) => setLifecycle(e.target.value)}>
-              {LIFECYCLES.map((l) => (
-                <option key={l} value={l}>{lifecycleLabel(tx, l)}</option>
+              {stageOptions(stages, lifecycle).map((l) => (
+                <option key={l} value={l}>{stageLabel(tx, stages, l)}</option>
               ))}
             </select>
           </div>

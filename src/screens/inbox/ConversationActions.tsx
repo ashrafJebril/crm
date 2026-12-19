@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactNode } from "react";
-import { useFetch } from "@/api/useFetch";
-import { useAuth } from "@/auth/context";
 import { usePermissions, NO_PERMISSION_AR, NO_PERMISSION_EN } from "@/auth/usePermissions";
 import { makeTx } from "@/lib/tx";
-import type { Conversation, Lang, TeamMember } from "@/lib/types";
+import type { Conversation, Lang } from "@/lib/types";
+import { AssignMenu } from "./parity/AssignMenu";
+import { CloseConversationDialog } from "./parity/CloseConversationDialog";
 import { statusLabels } from "./boardLogic";
 import { EscalateDialog } from "./EscalateDialog";
 import { LabelPicker } from "./LabelPicker";
@@ -95,7 +95,6 @@ export function ConversationActions({
   part?: "all" | "primary" | "secondary";
 }) {
   const tx = makeTx(lang);
-  const { user } = useAuth();
   const { can } = usePermissions();
   // Loading counts as denied, so nothing flashes enabled.
   const canUpdate = can("conversations.update");
@@ -108,8 +107,7 @@ export function ConversationActions({
       : undefined;
   const showAssign = part !== "secondary";
   const showRest = part !== "primary";
-  const teamQ = useFetch<TeamMember[]>(live || !showAssign ? null : "/team");
-  const team = teamQ.data ?? [];
+  const [closeOpen, setCloseOpen] = useState(false);
   const { patch: patchConv, busy, note, setNote, escalateError, setEscalateError } =
     useConversationPatch(tx, onChanged);
   const [escalateOpen, setEscalateOpen] = useState(false);
@@ -121,53 +119,25 @@ export function ConversationActions({
 
   const patch = (body: Record<string, unknown>) => patchConv(conv, body);
 
-  const assignee = team.find((m) => m.id === conv.assigneeId);
-  const assignLabel = conv.assigneeId
-    ? (assignee?.name ?? tx("Assigned", "مُسندة"))
-    : tx("Unassigned", "غير معيّنة");
   const reopen = conv.status === "resolved" || conv.status === "closed";
 
   return (
     <>
       {showAssign && (
-      <Menu label={assignLabel} disabled={blocked || busy} title={disabledTip}>
-        {(close) => (
-          <>
-            {user && (
-              <Item
-                onClick={() => {
-                  close();
-                  void patch({ assigneeId: user.id });
-                }}
-              >
-                {tx("Assign to me", "إسناد إليّ")}
-              </Item>
-            )}
-            {team.map((m) => (
-              <Item
-                key={m.id}
-                active={m.id === conv.assigneeId}
-                onClick={() => {
-                  close();
-                  void patch({ assigneeId: m.id });
-                }}
-              >
-                <span dir="auto">{m.name}</span>
-              </Item>
-            ))}
-            {conv.assigneeId && (
-              <Item
-                onClick={() => {
-                  close();
-                  void patch({ assigneeId: null });
-                }}
-              >
-                {tx("Unassign", "إلغاء الإسناد")}
-              </Item>
-            )}
-          </>
-        )}
-      </Menu>
+        // respond.io parity: search, AI agent, members with presence, teams (POST /conversations/:id/assign).
+        <span title={disabledTip} style={{ display: "inline-flex" }}>
+          <AssignMenu
+            conversation={{
+              id: conv.id,
+              assigneeId: conv.assigneeId ?? null,
+              teamId: conv.teamId ?? null,
+              aiEnabled: conv.aiEnabled ?? null,
+              aiPausedAt: conv.aiPausedAt ?? null,
+            }}
+            disabled={blocked}
+            onAssigned={() => void onChanged()}
+          />
+        </span>
       )}
       {part === "primary" && (
         <span title={disabledTip} style={{ display: "inline-flex" }}>
@@ -175,11 +145,21 @@ export function ConversationActions({
             type="button"
             className={reopen ? "btn" : "btn primary"}
             disabled={blocked || busy}
-            onClick={() => void patch({ status: reopen ? "human" : "resolved" })}
+            // Close goes through the closing-notes dialog (POST .../close); Reopen stays a status write.
+            onClick={() => (reopen ? void patch({ status: "human" }) : setCloseOpen(true))}
           >
-            {reopen ? tx("Reopen", "إعادة فتح") : tx("Resolve", "حل")}
+            {reopen ? tx("Reopen", "إعادة فتح") : tx("Close", "إغلاق")}
           </button>
         </span>
+      )}
+      {part === "primary" && !live && (
+        <CloseConversationDialog
+          open={closeOpen}
+          conversationId={conv.id}
+          defaultSummary={conv.closingSummary ?? null}
+          onClose={() => setCloseOpen(false)}
+          onClosed={() => void onChanged()}
+        />
       )}
       {showRest && (
       <>

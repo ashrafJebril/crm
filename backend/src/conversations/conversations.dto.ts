@@ -36,6 +36,9 @@ export class UpdateConversationDto {
   @IsOptional() @ValidateIf((_o, v) => v !== null) @IsString() assigneeId?: string | null;
   @IsOptional() @IsString() @MaxLength(500) escalateReason?: string;
   @IsOptional() @IsInt() version?: number;
+  /** respond.io parity: closing notes when `status` closes the conversation. */
+  @IsOptional() @IsString() @MaxLength(100) closingCategoryId?: string;
+  @IsOptional() @IsString() @MaxLength(4000) closingSummary?: string;
 }
 
 export class CreateMessageDto {

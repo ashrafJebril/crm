@@ -45,6 +45,26 @@ export function parseFieldInput(
     if (v.length > MAX_TEXT) return bad("Text is too long (max 2000)", "النص طويل جدًا (الحد 2000)");
     return { ok: true, value: v };
   }
+  if (type === "email") {
+    const v = raw.trim().toLowerCase();
+    if (v === "") return { ok: true, value: null };
+    if (v.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return bad("Enter a valid email", "أدخل بريدًا إلكترونيًا صالحًا");
+    return { ok: true, value: v };
+  }
+  if (type === "url") {
+    const v = raw.trim();
+    if (v === "") return { ok: true, value: null };
+    if (v.length > MAX_TEXT || !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v)) {
+      return bad("Enter a link starting with http:// or https://", "أدخل رابطًا يبدأ بـ http:// أو https://");
+    }
+    return { ok: true, value: v };
+  }
+  if (type === "time") {
+    const v = normalizeDigits(raw.trim()).replace(/^(\d):/, "0$1:");
+    if (v === "") return { ok: true, value: null };
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) return bad("Enter a time as HH:MM (24h)", "أدخل الوقت بصيغة HH:MM (24 ساعة)");
+    return { ok: true, value: v };
+  }
   if (type === "number") {
     const v = normalizeDigits(raw.trim());
     if (v === "") return { ok: true, value: null };

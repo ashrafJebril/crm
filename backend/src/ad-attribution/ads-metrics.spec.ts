@@ -1,6 +1,7 @@
 import { HttpException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { makeFakePrisma } from "../channels/test-prisma";
+import { withParityModels } from "../orders/test-parity-prisma";
 import { AdsMetricsService } from "./ads-metrics.service";
 import { costPerConversation, daysBetween, round4 } from "./ads-metrics";
 
@@ -9,12 +10,12 @@ const RANGE = { from: "2026-11-01", to: "2026-11-10" };
 
 let seq = 0;
 function seed(opts: { conn?: Record<string, unknown> | null; wsTz?: string } = {}) {
-  const prisma = makeFakePrisma({
+  const prisma = withParityModels(makeFakePrisma({
     workspace: [
       { id: "wsA", timezone: opts.wsTz ?? "UTC" },
       { id: "wsB", timezone: "UTC" },
     ],
-  } as never);
+  } as never));
   if (opts.conn !== null) {
     prisma.db.metaAdsConnection.push({
       id: "mac",
@@ -124,6 +125,9 @@ describe("SP-15 ad metrics", () => {
         { currency: "EUR", spend: 10, started: 2, costPerConversation: 5 },
         { currency: "USD", spend: 170.5, started: 4, costPerConversation: 42.625 },
       ],
+      orders: 0,
+      revenue: [],
+      qualified: 0,
     });
     expect(o.ads.map((a) => a.id)).toEqual(["A", "C", "B"]);
     expect(o.totalAds).toBe(3);
@@ -141,7 +145,7 @@ describe("SP-15 ad metrics", () => {
     w.spend("A", "2026-11-05", "30");
     const o = await w.svc.overview("wsA", RANGE, NOW);
     expect(o.ads[0]).toMatchObject({ started: 3, spend: null, costPerConversation: null });
-    expect(o.totals).toEqual({ started: 3, byCurrency: [] });
+    expect(o.totals).toEqual({ started: 3, byCurrency: [], orders: 0, revenue: [], qualified: 0 });
     expect(o.connection).toBeNull();
     expect(o.daily.every((d) => d.spend === null)).toBe(true);
   });

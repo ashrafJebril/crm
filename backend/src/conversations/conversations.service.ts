@@ -28,6 +28,9 @@ import {
 } from "./conversations.dto";
 import { AD_SOURCE_CHIP_SELECT, toAdSourceChip } from "../ad-attribution/ad-source-chip";
 import { sentByData, staffSenderId } from "./message-sender";
+import { parityListWhere, statusTransition, type ConversationListFilter } from "./conversation-list-filter";
+import { ConversationStateService } from "../routing/conversation-state.service";
+import { computeMessagingWindow, lastInboundOf } from "./messaging-window";
 
 @Injectable()
 export class ConversationsService {
@@ -45,6 +48,8 @@ export class ConversationsService {
     @Optional() transports?: ChannelTransportRegistry,
     // SP-27: the webhook conversation.assigned emit (global EventEmitterModule).
     @Optional() private readonly events?: EventEmitter2,
+    // respond.io parity (global RoutingModule): status changes fire events/triggers.
+    @Optional() private readonly state?: ConversationStateService,
   ) {
     this.channels = channelResolver ?? new ChannelResolver(prisma);
     this.transports = transports ?? new ChannelTransportRegistry();
@@ -87,21 +92,29 @@ export class ConversationsService {
    * viewer's scope, never replacing it. Every row carries its effective
    * `channelId` and `channelProvider` (null when none resolves, e.g. `l`).
    */
-  async list(workspaceId: string, viewer?: Viewer, filter: { channelIds?: string[] } = {}) {
+  async list(workspaceId: string, viewer?: Viewer, filter: ConversationListFilter = {}) {
     const channelIds = (filter.channelIds ?? []).filter(Boolean);
     // Two waves of round trips instead of four: the viewer's scope and the
     // (throttled) legacy-channel mirror are independent; then the rows, the
     // channels and the message times all read in parallel. The mirror still
     // finishes before anything reads channels or conversations.
     const [scope] = await Promise.all([this.scope(workspaceId, viewer), this.mirrorLegacyThrottled(workspaceId)]);
-    const where: Prisma.ConversationWhereInput = channelIds.length
+    const base: Prisma.ConversationWhereInput = channelIds.length
       ? { AND: [{ workspaceId }, scope, { OR: [{ channelId: { in: channelIds } }, { channelId: null }] }] }
       : { workspaceId, ...scope };
+    // respond.io parity filters (team, collaborating, snoozed), ANDed with the scope.
+    const extra = parityListWhere(filter, viewer?.userId ?? null);
+    const where: Prisma.ConversationWhereInput = extra.length ? { AND: [base, ...extra] } : base;
     const [rows, channels, grouped] = await Promise.all([
       this.prisma.conversation.findMany({
         where,
         orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }],
-        include: { labels: { select: { labelId: true } }, adSource: { select: AD_SOURCE_CHIP_SELECT } },
+        include: {
+          labels: { select: { labelId: true } },
+          adSource: { select: AD_SOURCE_CHIP_SELECT },
+          closingCategory: { select: { id: true, name: true } },
+          collaborators: { select: { userId: true } },
+        },
       }),
       this.prisma.channel.findMany({
         where: { workspaceId },
@@ -139,17 +152,25 @@ export class ConversationsService {
       if (!prev || at > prev) lastMessageByConv.set(g.conversationId, at);
     }
 
-    const WA_WINDOW_MS = 24 * 60 * 60 * 1000;
-    const now = Date.now();
-    return convs.map(({ labels, adSource, ...rest }) => {
+    // parity:meta — the per-channel messaging window (messaging-window.ts).
+    const now = new Date();
+    return convs.map(({ labels, adSource, closingCategory, collaborators, ...rest }) => {
       const lastInboundAt = lastInboundByConv.get(rest.id) ?? null;
       const lastMessageAt = lastMessageByConv.get(rest.id) ?? null;
-      const c = { ...rest, labelIds: labels.map((l) => l.labelId), adSource: toAdSourceChip(adSource), lastInboundAt, lastMessageAt };
+      const window = computeMessagingWindow(rest.channel, lastInboundAt, now);
+      const c = {
+        ...rest,
+        labelIds: labels.map((l) => l.labelId),
+        adSource: toAdSourceChip(adSource),
+        lastInboundAt,
+        lastMessageAt,
+        window,
+        // respond.io parity
+        closingCategory: closingCategory ?? null,
+        collaboratorIds: (collaborators ?? []).map((x) => x.userId),
+      };
       if (c.channel !== "whatsapp") return c;
-      const waWindowOpen = lastInboundAt
-        ? now - lastInboundAt.getTime() < WA_WINDOW_MS
-        : false;
-      return { ...c, waWindowOpen };
+      return { ...c, waWindowOpen: window.state === "open" };
     });
   }
 
@@ -161,11 +182,19 @@ export class ConversationsService {
         messages: { orderBy: { createdAt: "asc" } },
         labels: { select: { labelId: true } },
         adSource: { select: AD_SOURCE_CHIP_SELECT },
+        closingCategory: { select: { id: true, name: true } },
+        collaborators: { select: { userId: true } },
       },
     });
     if (!conv) throw new NotFoundException("Conversation not found");
-    const { adSource, ...full } = conv;
-    return { ...this.withWindow(full), adSource: toAdSourceChip(adSource) };
+    const { adSource, closingCategory, collaborators, ...full } = conv;
+    return {
+      ...this.withWindow(full),
+      adSource: toAdSourceChip(adSource),
+      // respond.io parity
+      closingCategory: closingCategory ?? null,
+      collaboratorIds: (collaborators ?? []).map((x) => x.userId),
+    };
   }
 
   private withWindow<
@@ -178,24 +207,15 @@ export class ConversationsService {
     const { labels, ...rest } = full;
     const conv = { ...rest, labelIds: labels.map((l) => l.labelId) };
 
+    // parity:meta — the per-channel messaging window (messaging-window.ts),
+    // from the thread already loaded (no second query).
+    const lastInboundAt = lastInboundOf(conv.messages);
+    const window = computeMessagingWindow(conv.channel, lastInboundAt);
     if (conv.channel === "whatsapp") {
-      // Walk messages backwards for the most recent inbound. Avoids a second
-      // query since we already have the full thread loaded.
-      let lastInboundAt: Date | null = null;
-      for (let i = conv.messages.length - 1; i >= 0; i--) {
-        if (conv.messages[i].from === "them") {
-          lastInboundAt = conv.messages[i].createdAt;
-          break;
-        }
-      }
-      const WA_WINDOW_MS = 24 * 60 * 60 * 1000;
-      const waWindowOpen = lastInboundAt
-        ? Date.now() - lastInboundAt.getTime() < WA_WINDOW_MS
-        : false;
-      return { ...conv, lastInboundAt, waWindowOpen };
+      return { ...conv, lastInboundAt, waWindowOpen: window.state === "open", window };
     }
 
-    return conv;
+    return { ...conv, window };
   }
 
   async create(workspaceId: string, dto: CreateConversationDto) {
@@ -261,6 +281,24 @@ export class ConversationsService {
       if (!member) throw new BadRequestException("assignee is not a member");
     }
 
+    // respond.io parity: a status change to closed/resolved, or back to open
+    // from a closed state, goes through the conversation state machine so the
+    // timeline event, closing notes and workflow triggers fire. The closing-
+    // note mode is checked BEFORE any write (400, nothing changed).
+    const transition = this.state ? statusTransition(row, dto.status) : null;
+    if (transition) {
+      delete data.status;
+      delete data.statusChangedAt;
+    }
+    if (transition === "close") {
+      await this.state!.checkClose(workspaceId, {
+        source: "user",
+        actorId,
+        categoryId: dto.closingCategoryId ?? null,
+        summary: dto.closingSummary ?? null,
+      });
+    }
+
     const { count, fresh } = await applyConversationAssignment(
       { prisma: this.prisma, realtime: this.realtime, notifications: this.notifications, events: this.events },
       {
@@ -276,7 +314,30 @@ export class ConversationsService {
     );
     if (!fresh) throw new NotFoundException("Conversation not found");
     if (count === 0) throw this.conflict(fresh);
-    return this.mapLabels(fresh);
+    if (!transition) return this.mapLabels(fresh);
+
+    if (transition === "close") {
+      await this.state!.close(workspaceId, id, {
+        source: "user",
+        actorId,
+        categoryId: dto.closingCategoryId ?? null,
+        summary: dto.closingSummary ?? null,
+        asStatus: dto.status === "resolved" ? "resolved" : "closed",
+      });
+    } else {
+      await this.state!.open(workspaceId, id, { source: "user", actorId });
+      if (dto.status !== "human") {
+        await this.prisma.conversation.updateMany({
+          where: { id, workspaceId },
+          data: { status: dto.status, statusChangedAt: new Date(), updatedAt: fresh.updatedAt },
+        });
+      }
+    }
+    const after = await this.prisma.conversation.findFirst({
+      where: { id, workspaceId },
+      include: { labels: { select: { labelId: true } } },
+    });
+    return this.mapLabels(after ?? fresh);
   }
 
   private mapLabels<T extends { labels: { labelId: string }[] }>(c: T) {
@@ -377,6 +438,10 @@ export class ConversationsService {
     // the agent's answer is written when it arrives.
     if (dto.from === "human") {
       this.lOutbound.queueReply(workspaceId, conversationId, dto.body);
+      // respond.io parity: a staff reply anchors the auto-close timer.
+      await this.state?.onStaffOutbound(workspaceId, conversationId, { userId: staffSenderId(viewer) ?? null });
+    } else if (dto.from === "them") {
+      await this.state?.onInbound(workspaceId, conversationId, { created: false, source: "api", messageId: message.id });
     }
     return message;
   }
@@ -407,6 +472,7 @@ export class ConversationsService {
       text,
       { from: "human", extra: sentByData(staffSenderId(viewer)) },
     );
+    await this.state?.onStaffOutbound(workspaceId, conversationId, { userId: staffSenderId(viewer) ?? null });
     return { ok: true as const, message };
   }
 }

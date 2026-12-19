@@ -38,6 +38,8 @@ import { ImportWizard, ImportChip } from "./contacts/import/ImportWizard";
 import { downloadContactsExport } from "./contacts/import/importApi";
 import { exportErrorText } from "./contacts/import/importMessages";
 import { ContactFilterBar } from "./contacts/ContactFilterBar";
+import { stageLabel } from "./contacts/lifecycle";
+import { useLifecycleStages } from "./inbox/parity/useLifecycleStages";
 import { BulkBar, PIPELINE_BULK_CAP, type BulkAction } from "./contacts/BulkBar";
 import {
   decodeContactFilter, encodeContactFilter, isEmptyFilter, isSelectAllCurrent, pruneFieldFilters, toQuery,
@@ -105,6 +107,9 @@ function ContactsTable({
   // A ticket-linked next step needs tickets.update; a contact-level one contacts.update.
   const canEditStep = (id: string) => (nextSteps[id]?.ticketId ? canDo("tickets.update") : canDo("contacts.update"));
   const [stepFor, setStepFor] = useState<string | null>(null);
+  // respond.io parity: workspace stage names (static labels when the fetch fails).
+  const { stages } = useLifecycleStages();
+  const lifecycleText = (c: Contact) => (c.lifecycle ? stageLabel(tx, stages, c.lifecycle) : "—");
   const togglePage = () => {
     const next = new Set(selected);
     for (const c of contacts) {
@@ -156,7 +161,8 @@ function ContactsTable({
               <div className="ct-card-meta">
                 <span className="mono" dir="ltr">{c.phone}</span>
                 <span>·</span>
-                <span className="mono">{c.lifecycle}</span>
+                <bdi>{lifecycleText(c)}</bdi>
+                {c.blockedAt ? <Badge kind="bad">{tx("Blocked", "محظور")}</Badge> : null}
                 {c.tags.slice(0, 2).map((tg) => (
                   <Badge key={tg} kind={tagKind(tg)}>{tg}</Badge>
                 ))}
@@ -248,9 +254,13 @@ function ContactsTable({
                 </div>
               </td>
               <td>
-                <span className="mono" style={{ fontSize: 12 }}>
-                  {c.lifecycle}
-                </span>
+                <bdi style={{ fontSize: 12 }}>{lifecycleText(c)}</bdi>
+                {c.blockedAt ? (
+                  <>
+                    {" "}
+                    <Badge kind="bad">{tx("Blocked", "محظور")}</Badge>
+                  </>
+                ) : null}
               </td>
               <td className="muted">{c.source}</td>
               <td className="mono">{c.convs}</td>

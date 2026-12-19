@@ -597,6 +597,9 @@ const RELATIONS: Record<string, Record<string, [string, string, "one" | "many"]>
     // SP-18: the copilot reads conversations with their contact and assignee.
     contact: ["contact", "contactId", "one"],
     assignee: ["user", "assigneeId", "one"],
+    // respond.io parity: the assigned-only scope ORs in `collaborators: { some: { userId } }`.
+    collaborators: ["conversationCollaborator", "conversationId", "many"],
+    closingCategory: ["closingCategory", "closingCategoryId", "one"],
   },
   adReferral: {
     conversation: ["conversation", "conversationId", "one"],

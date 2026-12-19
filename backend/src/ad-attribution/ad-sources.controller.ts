@@ -21,10 +21,15 @@ export class AdSourcesController {
     return this.svc.listForFilter(workspaceId);
   }
 
-  /** The Ads tab: totals per currency, the daily chart and one card per ad (reports.view). */
+  /** The Ads tab: totals per currency, the daily chart, one card per ad and (`level=campaign|adset`) group rows (reports.view). */
   @Get("overview")
-  overview(@CurrentWorkspace() workspaceId: string, @Query("from") from?: string, @Query("to") to?: string) {
-    return this.metrics.overview(workspaceId, { from, to });
+  overview(
+    @CurrentWorkspace() workspaceId: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("level") level?: string,
+  ) {
+    return this.metrics.overview(workspaceId, { from, to, level });
   }
 
   /** One ad's card with its daily series (reports.view). 404 `ads.not_found`. */
