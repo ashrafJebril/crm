@@ -35,6 +35,8 @@ export interface FilterCtx {
   meId: string;
   contactById: Map<string, { tags: string[]; lifecycle: string; name: string }>;
   isLive: (c: Conversation) => boolean;
+  /** Clock for snooze checks (ms); defaults to Date.now(). */
+  now?: number;
 }
 
 const BUCKETS: InboxBucket[] = [

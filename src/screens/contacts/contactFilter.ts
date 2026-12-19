@@ -21,6 +21,8 @@ export interface ContactFilter {
   optOut: boolean | null;
   notALead: boolean | null;
   fields: FieldFilter[];
+  /** respond.io parity: blocked contacts only / hidden; null (or absent) = include. */
+  blocked?: "only" | "exclude" | null;
 }
 
 export const EMPTY_CONTACT_FILTER: ContactFilter = {
@@ -44,9 +46,12 @@ export interface FilterExtras {
 /** Operators the backend accepts per field type. */
 export function opsForType(type: CustomFieldType): FieldOp[] {
   switch (type) {
-    case "text": return ["eq", "contains", "set", "unset"];
+    case "text":
+    case "email":
+    case "url": return ["eq", "contains", "set", "unset"];
     case "number":
-    case "date": return ["eq", "gt", "lt", "set", "unset"];
+    case "date":
+    case "time": return ["eq", "gt", "lt", "set", "unset"];
     default: return ["eq", "set", "unset"];
   }
 }
@@ -73,6 +78,7 @@ export function toQuery(f: ContactFilter, extras: FilterExtras = {}): URLSearchP
   if (f.optOut !== null) p.set("optOut", String(f.optOut));
   if (f.notALead !== null) p.set("notALead", String(f.notALead));
   if (f.fields.length) p.set("fields", JSON.stringify(cleanFields(f.fields)));
+  if (f.blocked) p.set("blocked", f.blocked);
   return p;
 }
 
@@ -85,6 +91,7 @@ export function activeCount(f: ContactFilter): number {
     (f.pipelineId ? 1 : 0) +
     (f.optOut !== null ? 1 : 0) +
     (f.notALead !== null ? 1 : 0) +
+    (f.blocked ? 1 : 0) +
     f.fields.length
   );
 }
@@ -136,5 +143,6 @@ export function decodeContactFilter(s: string | null | undefined): ContactFilter
     optOut: bool(o.optOut),
     notALead: bool(o.notALead),
     fields,
+    ...(o.blocked === "only" || o.blocked === "exclude" ? { blocked: o.blocked } : {}),
   };
 }

@@ -61,6 +61,8 @@ import {
 
 const WS = "ws1";
 const ME = "me";
+/** respond.io parity: the assigned-only scope (assignee OR collaborator). */
+const MY_SCOPE = { OR: [{ assigneeId: ME }, { collaborators: { some: { userId: ME } } }] };
 const MINE = "c-mine"; // assigned to me
 const OTHER = "c-other"; // assigned to somebody else
 const NONE = "c-none"; // unassigned
@@ -79,6 +81,10 @@ function matches(r: Row, where: any = {}): boolean {
   if (where.workspaceId !== undefined && r.workspaceId !== where.workspaceId) return false;
   if (where.assigneeId !== undefined && r.assigneeId !== where.assigneeId) return false;
   if (where.contactId !== undefined && r.contactId !== where.contactId) return false;
+  // respond.io parity: the assigned-only scope is { OR: [{ assigneeId }, { collaborators }] }
+  // (nobody collaborates in these fixtures).
+  if (Array.isArray(where.OR) && !where.OR.some((w: any) => !w.collaborators && matches(r, w))) return false;
+  if (Array.isArray(where.AND) && !where.AND.every((w: any) => matches(r, w))) return false;
   return true;
 }
 
@@ -348,7 +354,7 @@ describe("assigned-only conversation visibility: side doors", () => {
       const res: any = await svc.summary(WS, "ct", viewer);
       expect(res.recentConversations.map((c: any) => c.id)).toEqual([MINE]);
       expect(res.stats.conversations).toBe(1);
-      expect(prisma.message.count.mock.calls[0][0].where.conversation.assigneeId).toBe(ME);
+      expect(prisma.message.count.mock.calls[0][0].where.conversation).toMatchObject(MY_SCOPE);
     });
   });
 
@@ -367,9 +373,9 @@ describe("assigned-only conversation visibility: side doors", () => {
       const c = new DashboardController(prisma, perm);
       await c.summary(WS, undefined, viewer);
       for (const fn of [prisma.conversation.count, prisma.conversation.aggregate, prisma.conversation.groupBy]) {
-        for (const call of fn.mock.calls) expect(call[0].where.assigneeId).toBe(ME);
+        for (const call of fn.mock.calls) expect(call[0].where).toMatchObject(MY_SCOPE);
       }
-      expect(prisma.message.findMany.mock.calls[0][0].where.conversation).toEqual({ assigneeId: ME });
+      expect(prisma.message.findMany.mock.calls[0][0].where.conversation).toEqual(MY_SCOPE);
       const raws = prisma.$queryRaw.mock.calls.map((call: any[]) => {
         const text = [(call[0] as string[]).join("?")];
         for (const a of call.slice(1)) if (a && Array.isArray((a as any).strings)) text.push((a as any).strings.join("?"));
@@ -554,7 +560,7 @@ describe("assigned-only conversation visibility: side doors", () => {
     it("list: staff uploads plus media on visible messages only", async () => {
       const res: any[] = await svc().list(WS, viewer);
       expect(res.map((m) => m.id)).toEqual(["med-staff", "med-mine", "med-url"]);
-      expect(prisma.message.findMany.mock.calls[0][0].where.conversation).toEqual({ assigneeId: ME });
+      expect(prisma.message.findMany.mock.calls[0][0].where.conversation).toEqual(MY_SCOPE);
     });
 
     it("file: same rule, 404 otherwise", async () => {
@@ -867,7 +873,7 @@ describe("SP-11 support insights", () => {
       const tag = /insights:support\.(\w+)/.exec(text)?.[1];
       // Every conversation the statement reads carries the viewer's scope…
       const reads = (text.match(/"Conversation" c\s/g) ?? []).length;
-      expect({ tag, scoped: count(text, 'AND c."assigneeId" = ?') }).toEqual({ tag, scoped: reads });
+      expect({ tag, scoped: (text.match(/AND \(?c\."assigneeId" = \?/g) ?? []).length }).toEqual({ tag, scoped: reads });
       // …and the scope is the viewer, never anyone else.
       if (reads > 0) expect(sql.values.filter((v) => v === ME).length).toBeGreaterThanOrEqual(reads);
     }
@@ -875,7 +881,7 @@ describe("SP-11 support insights", () => {
     // The figures equal the world restricted to the agent's conversations
     // (expected values written by hand in insights-expected.ts).
     const scope = await perm.conversationScope(WS, { userId: INSIGHTS_U.assigned });
-    expect(scope).toEqual({ assigneeId: INSIGHTS_U.assigned });
+    expect(scope).toEqual({ OR: [{ assigneeId: INSIGHTS_U.assigned }, { collaborators: { some: { userId: INSIGHTS_U.assigned } } }] });
     const range = parseRange(INSIGHTS_RANGE.from, INSIGHTS_RANGE.to, "Asia/Riyadh", new Date("2026-11-10T09:00:00Z"));
     expect(supportOracle(INSIGHTS_WORLD, { range, scope, channelId: null })).toEqual(ASSIGNED);
   });
@@ -925,11 +931,11 @@ describe("SP-11 sales insights", () => {
       const tag = /insights:(\w+\.\w+)/.exec(text)?.[1];
       // Every conversation the statement reads carries the viewer's scope.
       const reads = (text.match(/"Conversation" c\s/g) ?? []).length;
-      expect({ tag, scoped: (text.match(/AND c\."assigneeId" = \?/g) ?? []).length }).toEqual({ tag, scoped: reads });
+      expect({ tag, scoped: (text.match(/AND \(?c\."assigneeId" = \?/g) ?? []).length }).toEqual({ tag, scoped: reads });
       if (reads > 0) expect(sql.values.filter((v) => v === ME).length).toBeGreaterThanOrEqual(reads);
     }
     const waiting = queried.find((s) => s.strings[0].includes("insights:sales.waiting"))!;
-    expect(waiting.strings.join("?")).toContain('AND c."assigneeId" = ?');
+    expect(waiting.strings.join("?")).toMatch(/AND \(?c\."assigneeId" = \?/);
 
     // The figures: L6's customer message is on a conversation hidden from the
     // assigned-only agent, so the owner sees 3 waiting leads and he sees 0.
@@ -1010,10 +1016,10 @@ describe("SP-11 working home", () => {
     for (const sql of queried) {
       const t = sql.strings.join("?");
       const reads = (t.match(/"Conversation" c\s/g) ?? []).length;
-      expect((t.match(/AND c\."assigneeId" = \?/g) ?? []).length).toBe(reads);
+      expect((t.match(/AND \(?c\."assigneeId" = \?/g) ?? []).length).toBe(reads);
     }
     const check = queried.find((s) => s.strings[0].includes("home:openable"))!;
-    expect(check.strings.join("?")).toContain('AND c."assigneeId" = ?');
+    expect(check.strings.join("?")).toMatch(/AND \(?c\."assigneeId" = \?/);
     expect(check.values).toEqual(expect.arrayContaining([WS, ME]));
     // No bookings.view in this role: no bookings read at all.
     expect(res.today.bookings).toEqual({ status: "forbidden" });

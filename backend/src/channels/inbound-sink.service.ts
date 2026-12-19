@@ -1,5 +1,5 @@
 import { aiOnForNewConversation } from "../agent/answer-all";
-import { Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import type { Channel } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
@@ -9,6 +9,7 @@ import { WORKFLOW_TRIGGER_EVENT, WorkflowTriggerEvent } from "../workflows/workf
 import { stampLastInbound } from "./channel-resolver.service";
 import { CampaignReplyAttributor } from "../campaigns/tracking/reply-attributor.service";
 import { RecipientTrackerService } from "../campaigns/tracking/recipient-tracker.service";
+import { CONVERSATION_STATE, type ConversationStateContract } from "../parity/parity-contracts";
 
 /** SP-22: the auto-reply hook (fire-and-forget, never throws). */
 export type AutoReplyHandler = (workspaceId: string, conversationId: string, text: string) => void;
@@ -60,6 +61,8 @@ export class InboundSinkService {
     @Optional() private readonly events?: EventEmitter2,
     // SP-12, from CampaignTrackingModule; hand-built specs get one over the same Prisma.
     @Optional() attributor?: CampaignReplyAttributor,
+    // respond.io parity (global RoutingModule): session state + the blocked check.
+    @Optional() @Inject(CONVERSATION_STATE) private readonly state?: ConversationStateContract,
   ) {
     this.attributor = attributor ?? new CampaignReplyAttributor(prisma, new RecipientTrackerService(prisma));
   }
@@ -82,8 +85,21 @@ export class InboundSinkService {
       { maxWait: 10_000, timeout: 20_000 },
     );
     if (stored.duplicate) return { conversationId: stored.conversationId, messageId: stored.messageId, duplicate: true };
-    const { contact, conv, message } = stored;
+    const { contact, conv, message, created } = stored;
     const at = input.at;
+
+    // respond.io parity: session state (opened / reopened / unsnoozed,
+    // lastIncomingAt). A blocked contact's message is stored but triggers
+    // nothing: no workflow, no pipeline automation, no AI reply.
+    const blocked =
+      (this.state
+        ? (await this.state.onInbound(workspaceId, conv.id, {
+            created,
+            source: kind === "webchat" ? "widget" : "contact",
+            messageId: message.id,
+            firstMessage: created ? input.text || null : null,
+          })).blocked
+        : false) || !!(contact as { blockedAt?: Date | null }).blockedAt;
 
     // SP-12: no campaign sends on these channels today, but the reply rule
     // lives in one place. Never throws.
@@ -102,6 +118,7 @@ export class InboundSinkService {
       channelId: channel.id,
       conversationId: conv.id,
     });
+    if (blocked) return { conversationId: conv.id, messageId: message.id, duplicate: false };
     await this.pipelineAutomation.onInboundMessage(workspaceId, contact.id, conv.id, kind, input.text || undefined);
     this.events?.emit(WORKFLOW_TRIGGER_EVENT, {
       workspaceId,
@@ -161,6 +178,9 @@ export class InboundSinkService {
     });
 
     const preview = (input.text || "📎").slice(0, 140);
+    // respond.io parity: a blocked contact's message does not add to unread.
+    const blocked = !!(contact as { blockedAt?: Date | null }).blockedAt;
+    let created = false;
     let conv = await db.conversation.findFirst({
       where: { workspaceId, contactId: contact.id, channelId: channel.id },
       orderBy: { updatedAt: "desc" },
@@ -173,7 +193,7 @@ export class InboundSinkService {
           contactId: contact.id,
           channelId: channel.id,
           channel: kind,
-          unread: 1,
+          unread: blocked ? 0 : 1,
           pinned: false,
           lastAt: "now",
           lastFrom: "them",
@@ -183,10 +203,11 @@ export class InboundSinkService {
           confidence: 0,
         },
       });
+      created = true;
     } else {
       await db.conversation.update({
         where: { id: conv.id },
-        data: { preview, lastAt: "now", lastFrom: "them", unread: { increment: 1 } },
+        data: { preview, lastAt: "now", lastFrom: "them", ...(blocked ? {} : { unread: { increment: 1 } }) },
       });
     }
 
@@ -205,6 +226,6 @@ export class InboundSinkService {
       },
     });
     await stampLastInbound(db, channel.id);
-    return { duplicate: false as const, contact, conv, message };
+    return { duplicate: false as const, contact, conv, message, created };
   }
 }

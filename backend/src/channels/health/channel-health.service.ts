@@ -21,6 +21,8 @@ import { readMetaHealth } from "./meta-health.reader";
 import { readZernioHealth } from "./zernio-health.reader";
 import { snapshotTemplates, type NumberTemplates } from "./template-snapshot";
 import { HealthCheckTrigger } from "./health-check-trigger";
+import { readPageHealth, resubscribePage } from "./page-health.reader";
+import type { FetchLike } from "../whatsapp/meta-graph.client";
 
 /** Injection token for the Zernio budget (specs pass one with a virtual clock). */
 export const HEALTH_BUDGET = Symbol("HEALTH_BUDGET");
@@ -102,6 +104,8 @@ export class ChannelHealthService implements OnModuleDestroy {
   private readonly budget: ZernioBudget;
   /** Called after a won write that found downgrades (at most once per downgrade). */
   onDowngrade?: (e: HealthDowngrade) => Promise<void> | void;
+  /** parity:meta — fetch for Facebook / Instagram page reads (specs replace it). */
+  pageFetch: FetchLike = (u, i) => fetch(u, i);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -298,6 +302,10 @@ export class ChannelHealthService implements OnModuleDestroy {
       const creds = await credentialsFor(this.prisma, row);
       accountId = creds.externalId ?? null;
       const effective = creds.provider === "meta" || creds.provider === "zernio" ? creds.provider : provider;
+      // parity:meta — a Meta-direct Facebook Page / Instagram channel.
+      if (isPageChannel(row)) {
+        return await readPageHealth(this.pageFetch, row.kind as "facebook" | "instagram", creds, await this.pageIdOf(row, creds.externalId), metaApp());
+      }
       if (effective === "zernio") {
         return await readZernioHealth(this.zernio, this.budget, creds.externalId, { onTemplates: opts.onZernioTemplates });
       }
@@ -308,6 +316,66 @@ export class ChannelHealthService implements OnModuleDestroy {
       for (const f of SIGNAL_NAMES) fields[f] = { error: "check_failed" };
       return { provider, accountId, fields, templates: { error: "check_failed" } };
     }
+  }
+
+  /**
+   * parity:meta — "Refresh permissions" for a Facebook / Instagram channel:
+   * resubscribe its Page to our app with every inbox field, then re-check
+   * (bypassing the cooldown, still claimed so concurrent checks fence).
+   */
+  async resubscribe(
+    workspaceId: string,
+    id: string,
+    now: Date = new Date(),
+  ): Promise<{ ok: boolean; error: string | null; channel: ChannelDto }> {
+    const row = await this.prisma.channel.findFirst({ where: { id, workspaceId } });
+    if (!row) throw channelError("channels.not_found");
+    if (!isPageChannel(row)) throw channelError("channels.health_unsupported", { provider: row.provider });
+    if (row.status === "disconnected") throw channelError("channels.disconnected", { channelId: row.id });
+    const creds = await credentialsFor(this.prisma, row);
+    const pageId = await this.pageIdOf(row, creds.externalId);
+    let result: { ok: boolean; error: string | null };
+    if (!creds.accessToken) result = { ok: false, error: "missing_credentials" };
+    else if (!pageId) result = { ok: false, error: "missing_data" };
+    else result = await resubscribePage(this.pageFetch, pageId, creds.accessToken);
+
+    const slot = this.wsLimiter.take(workspaceId, now.getTime());
+    if (!slot.ok) throw channelError("channels.health_check_busy", { retryAfter: slot.retryAfter });
+    const token = await this.claim(row.id, workspaceId, now, 0);
+    if (!token) {
+      this.wsLimiter.refund(workspaceId, now.getTime());
+      const fresh = await this.prisma.channel.findFirst({ where: { id: row.id, workspaceId } });
+      return { ...result, channel: toChannelDto(fresh ?? row, {}, now) };
+    }
+    const checked = await this.checkClaimed(row, token, "manual", now);
+    return { ...result, channel: checked.channel };
+  }
+
+  /** The Page a page channel's webhook subscription lives on (IG: `Integration.raw.linkedFbPageId`). */
+  private async pageIdOf(row: Channel, externalId: string | null): Promise<string | null> {
+    if (row.kind === "facebook") return externalId ?? row.externalId ?? null;
+    const cfg = row.config as Record<string, unknown> | null;
+    if (cfg && typeof cfg === "object" && typeof cfg.linkedFbPageId === "string" && cfg.linkedFbPageId) return cfg.linkedFbPageId;
+    const integ = row.integrationId
+      ? await this.prisma.integration.findFirst({ where: { id: row.integrationId }, select: { raw: true } })
+      : await this.prisma.integration.findFirst({
+          where: { workspaceId: row.workspaceId, platform: "instagram", provider: "meta" },
+          select: { raw: true },
+        });
+    if (integ?.raw) {
+      try {
+        const raw = JSON.parse(integ.raw) as { linkedFbPageId?: unknown };
+        if (typeof raw?.linkedFbPageId === "string" && raw.linkedFbPageId) return raw.linkedFbPageId;
+      } catch {
+        /* fall through */
+      }
+    }
+    // Only one Page can be connected per workspace (Meta-direct): use it.
+    const fb = await this.prisma.integration.findFirst({
+      where: { workspaceId: row.workspaceId, platform: "facebook", provider: "meta" },
+      select: { pageId: true },
+    });
+    return fb?.pageId ?? null;
   }
 
   /** `Channel.config.wabaId`, else `Integration.raw.wabaId` for a legacy-linked number. */
@@ -326,8 +394,22 @@ export class ChannelHealthService implements OnModuleDestroy {
   }
 }
 
-/** Only connected Zernio / Meta WhatsApp numbers have a health. */
+/** parity:meta — a Meta-direct Facebook Page / Instagram channel (token + subscription health). */
+export function isPageChannel(row: Pick<Channel, "kind" | "provider">): boolean {
+  return (row.kind === "facebook" || row.kind === "instagram") && row.provider === "meta";
+}
+
+/** The main Meta app (FB/IG), for debug_token; both unset → the /me fallback. */
+function metaApp(): { appId?: string; appSecret?: string } {
+  return { appId: process.env.META_APP_ID || undefined, appSecret: process.env.META_APP_SECRET || undefined };
+}
+
+/** Only connected Zernio / Meta WhatsApp numbers and Meta-direct Facebook / Instagram channels have a health. */
 export function assertCheckable(row: Pick<Channel, "id" | "kind" | "provider" | "status">): void {
+  if (isPageChannel(row)) {
+    if (row.status === "disconnected") throw channelError("channels.disconnected", { channelId: row.id });
+    return;
+  }
   if (row.kind !== "whatsapp" || !HEALTH_PROVIDERS.has(row.provider)) {
     throw channelError("channels.health_unsupported", { provider: row.provider });
   }

@@ -1,22 +1,58 @@
 import type { ReactNode } from "react";
 import type { Tx } from "@/lib/tx";
-import type { WorkflowStepType } from "@/lib/types";
-import { IconAlert, IconBolt, IconClock, IconRoute, IconSend, IconSparkles, IconTag, IconTemplate } from "@/icons";
+import type { StepCount, WorkflowStepType } from "./types";
+import {
+  IconAlert,
+  IconArrow,
+  IconBolt,
+  IconCal,
+  IconCheckCircle,
+  IconClock,
+  IconComment,
+  IconFlow,
+  IconGlobe,
+  IconLayers,
+  IconRoute,
+  IconSend,
+  IconSparkles,
+  IconTag,
+  IconTemplate,
+  IconUsers,
+  IconX,
+  IconChart,
+  IconBell,
+  IconInbox,
+  IconStar,
+} from "@/icons";
 import { GROUP_LABEL, STEP_META, splitTemplate, type StepGroup } from "./stepMeta";
 import { stepGroup } from "./systemWorkflow";
 
 const TYPE_ICON: Record<WorkflowStepType, (p: { w?: number }) => ReactNode> = {
   send_whatsapp: IconSend,
   send_whatsapp_template: IconTemplate,
+  ask_question: IconComment,
   ask_agent: IconSparkles,
   condition: IconRoute,
   ai_condition: IconRoute,
+  branch: IconLayers,
   delay: IconClock,
+  date_time: IconCal,
+  jump_to: IconArrow,
+  trigger_workflow: IconFlow,
   update_data: IconTag,
+  update_lifecycle: IconStar,
+  create_order: IconChart,
+  notify_staff: IconBell,
+  assign: IconUsers,
+  open_conversation: IconInbox,
+  close_conversation: IconCheckCircle,
+  add_comment: IconComment,
+  http_request: IconGlobe,
+  send_capi_event: IconChart,
 };
 
 export function StepIcon({ type, size }: { type: WorkflowStepType | "trigger"; size?: "lg" }) {
-  // Unknown types (e.g. a system workflow's notify_staff) get a neutral tone and icon.
+  // Unknown types get a neutral tone and icon.
   const tone: StepGroup | "trigger" = type === "trigger" ? "trigger" : stepGroup(type);
   const Icon = type === "trigger" ? IconBolt : (TYPE_ICON[type] ?? IconSend);
   return (
@@ -44,9 +80,25 @@ export function TemplateText({ text, variableLabel }: { text: string; variableLa
 }
 
 export function stepKindLabel(type: WorkflowStepType, tx: Tx): string {
-  const group = GROUP_LABEL[STEP_META[type].group];
-  const isBranch = type === "condition" || type === "ai_condition";
+  const meta = STEP_META[type];
+  const group = GROUP_LABEL[meta?.group ?? "message"];
+  const isBranch = type === "condition" || type === "ai_condition" || type === "branch";
   return isBranch ? `${tx(group[0], group[1])} · ${tx("Branch", "تفرّع")}` : tx(group[0], group[1]);
+}
+
+/** Per-step run counts from /workflows/:id/stats. */
+export function StepCounts({ counts, tx }: { counts: StepCount; tx: Tx }) {
+  return (
+    <span className="wf-counts" title={tx("Runs that reached / passed / failed this step", "التشغيلات التي وصلت / نجحت / فشلت في هذه الخطوة")}>
+      <span>→ {counts.entered}</span>
+      <span className="ok">✓ {counts.succeeded}</span>
+      {counts.failed > 0 && (
+        <span className="bad">
+          <IconX w={10} /> {counts.failed}
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function StepNode({
@@ -58,6 +110,8 @@ export function StepNode({
   selected,
   onSelect,
   variableLabel,
+  counts,
+  tx,
 }: {
   type: WorkflowStepType | "trigger";
   kind: string;
@@ -67,6 +121,8 @@ export function StepNode({
   selected: boolean;
   onSelect: () => void;
   variableLabel: (path: string) => string;
+  counts?: StepCount | null;
+  tx?: Tx;
 }) {
   return (
     <button
@@ -88,6 +144,7 @@ export function StepNode({
             {issue}
           </span>
         )}
+        {counts && tx && <StepCounts counts={counts} tx={tx} />}
       </span>
     </button>
   );

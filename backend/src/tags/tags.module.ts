@@ -8,6 +8,7 @@ import {
   Injectable,
   Module,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -39,6 +40,9 @@ import { WORKSPACE_TX_OPTIONS } from "../workspaces/workspace-defaults";
 import { tagError } from "./tag-errors";
 import { MarketingOutboundService } from "../segments/marketing-outbound.service";
 import { SegmentsModule } from "../segments/segments.module";
+import { EventEmitter2 } from "@nestjs/event-emitter";
+import { emitTrigger } from "../parity/parity-triggers";
+import { loadTriggerContacts } from "../contacts/trigger-contact";
 
 /** Deterministic 12-step hue for auto-colored tags (matches the absorb
  *  migration's hashtext formula in spirit; exact parity isn't required —
@@ -153,6 +157,8 @@ export class TagsService {
     private readonly prisma: PrismaService,
     // Required by Nest (TagsModule imports SegmentsModule); hand-built specs may omit it (no HJZ re-sync then).
     private readonly outbound?: MarketingOutboundService,
+    // respond.io parity: `contact_tag_updated` workflow trigger (absent in hand-built specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   /**
@@ -447,6 +453,8 @@ export class TagsService {
   async assign(
     workspaceId: string,
     input: { contactIds: string[]; add?: string[]; remove?: string[] },
+    /** emitTriggers false: no `contact_tag_updated` (imports never start automation). */
+    opts: { emitTriggers?: boolean } = {},
   ) {
     const ids = [...new Set(input.contactIds)];
     const found = await this.prisma.contact.findMany({
@@ -472,10 +480,16 @@ export class TagsService {
       (ok ? valid : malformed).push(c.id);
     }
 
+    // Per (tag, action): the contacts whose tags really changed, for the workflow trigger.
+    const changes: Array<{ tag: string; action: "added" | "removed"; ids: string[] }> = [];
     const changed = await this.prisma.$transaction(
       async (tx) => {
+        changes.length = 0;
         const touched = new Set<string>();
-        const collect = (rows: { id: string }[]) => rows.forEach((r) => touched.add(r.id));
+        const collect = (rows: { id: string }[], tag: string, action: "added" | "removed") => {
+          rows.forEach((r) => touched.add(r.id));
+          if (rows.length) changes.push({ tag, action, ids: rows.map((r) => r.id) });
+        };
         if (valid.length) {
           for (const name of remove) {
             collect(
@@ -490,6 +504,8 @@ export class TagsService {
                   AND CASE WHEN "id" = ANY(${valid}::text[]) THEN ("tags"::jsonb ? ${name}) ELSE false END
                 RETURNING "id"
               `,
+              name,
+              "removed",
             );
           }
           for (const name of add) {
@@ -501,6 +517,8 @@ export class TagsService {
                   AND CASE WHEN "id" = ANY(${valid}::text[]) THEN NOT ("tags"::jsonb ? ${name}) ELSE false END
                 RETURNING "id"
               `,
+              name,
+              "added",
             );
           }
         }
@@ -511,12 +529,32 @@ export class TagsService {
             data: { tags: JSON.stringify(add) },
           });
           resetCount = r.count;
+          if (r.count) for (const name of add) changes.push({ tag: name, action: "added", ids: malformed });
         }
         return touched.size + resetCount;
       },
       { timeout: 30000 },
     );
+    if (opts.emitTriggers !== false) await this.emitTagTriggers(workspaceId, changes);
     return { contactsUpdated: changed };
+  }
+
+  /** After commit: one `contact_tag_updated` per contact per tag actually added/removed. */
+  private async emitTagTriggers(
+    workspaceId: string,
+    changes: Array<{ tag: string; action: "added" | "removed"; ids: string[] }>,
+  ): Promise<void> {
+    if (!this.events || !changes.length) return;
+    const contacts = await loadTriggerContacts(this.prisma, workspaceId, changes.flatMap((c) => c.ids));
+    for (const ch of changes) {
+      for (const id of ch.ids) {
+        emitTrigger(this.events, workspaceId, "contact_tag_updated", {
+          contact: contacts.get(id) ?? { id },
+          tag: ch.tag,
+          action: ch.action,
+        });
+      }
+    }
   }
 }
 

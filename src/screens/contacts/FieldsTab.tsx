@@ -6,7 +6,9 @@ import { useFetch } from "@/api/useFetch";
 import { Modal } from "@/components/Modal";
 import { IconPlus, IconTrash } from "@/icons";
 
-const TYPES: CustomFieldType[] = ["text", "number", "date", "select", "boolean"];
+const TYPES: CustomFieldType[] = ["text", "number", "date", "time", "select", "boolean", "email", "url"];
+/** A custom key: latin, starts with a letter (workflows, the API and imports use it). */
+export const FIELD_KEY_RE = /^[a-z][a-z0-9_]{0,79}$/;
 const INPUT: CSSProperties = {
   height: 32, padding: "0 10px", borderRadius: 8, border: "1px solid var(--line)",
   background: "var(--bg-1)", color: "var(--ink)", fontSize: 13, fontFamily: "inherit", width: "100%",
@@ -19,6 +21,9 @@ const typeLabel = (tx: Tx, t: CustomFieldType) =>
     date: tx("Date", "تاريخ"),
     select: tx("Select", "قائمة"),
     boolean: tx("Yes/No", "نعم/لا"),
+    email: tx("Email", "بريد إلكتروني"),
+    url: tx("Link", "رابط"),
+    time: tx("Time", "وقت"),
   })[t];
 
 const errMsg = (e: unknown, tx: Tx) => (e instanceof ApiError || e instanceof Error ? e.message : tx("Request failed", "فشل الطلب"));
@@ -175,10 +180,12 @@ function FieldForm({ tx, def, onClose, onSaved }: { tx: Tx; def: CustomFieldDef 
   const [labelAr, setLabelAr] = useState(def?.labelAr ?? "");
   const [type, setType] = useState<CustomFieldType>(def?.type ?? "text");
   const [options, setOptions] = useState((def?.options ?? []).join("\n"));
+  const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const opts = options.split("\n").map((s) => s.trim()).filter(Boolean);
-  const valid = !!label.trim() && !!labelAr.trim() && (type !== "select" || opts.length > 0);
+  const keyOk = !key.trim() || FIELD_KEY_RE.test(key.trim());
+  const valid = !!label.trim() && !!labelAr.trim() && (type !== "select" || opts.length > 0) && keyOk;
 
   const save = async () => {
     if (!valid) return;
@@ -197,6 +204,7 @@ function FieldForm({ tx, def, onClose, onSaved }: { tx: Tx; def: CustomFieldDef 
           labelAr: labelAr.trim(),
           type,
           ...(type === "select" ? { options: opts } : {}),
+          ...(key.trim() ? { key: key.trim() } : {}),
         });
       }
       onSaved();
@@ -226,6 +234,28 @@ function FieldForm({ tx, def, onClose, onSaved }: { tx: Tx; def: CustomFieldDef 
           ))}
         </select>
       </label>
+      {def ? (
+        <div className="muted" style={{ fontSize: 12 }}>
+          {tx("Key", "المفتاح")}: <span className="mono" dir="ltr">{def.key}</span>
+        </div>
+      ) : (
+        <label className="mono" style={lbl}>
+          {tx("Key (optional, latin)", "المفتاح (اختياري، بأحرف لاتينية)")}
+          <input
+            dir="ltr"
+            style={INPUT}
+            value={key}
+            placeholder="city"
+            onChange={(e) => setKey(e.target.value.toLowerCase())}
+            aria-invalid={!keyOk}
+          />
+          <span style={{ textTransform: "none", fontSize: 11, color: keyOk ? "var(--ink-3)" : "var(--bad)" }}>
+            {keyOk
+              ? tx("Used by workflows, the API and imports. Generated from the name when empty.", "تستخدمه الأتمتة والواجهة البرمجية والاستيراد. يُولَّد من الاسم إن تُرك فارغًا.")
+              : tx("Lowercase latin letters, digits and _ ; start with a letter.", "أحرف لاتينية صغيرة وأرقام و _ ؛ ويبدأ بحرف.")}
+          </span>
+        </label>
+      )}
       {type === "select" && (
         <label className="mono" style={lbl}>
           {tx("Options (one per line)", "الخيارات (واحد في كل سطر)")}

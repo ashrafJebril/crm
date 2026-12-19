@@ -70,9 +70,9 @@ describe("ContactsBulkService", () => {
 
   it("addTags / removeTags delegate to TagsService.assign", async () => {
     expect(await svc.run("ws1", { ids: ["a", "b"], op: "addTags", names: ["VIP"] })).toEqual({ affected: 2 });
-    expect(tags.assign).toHaveBeenCalledWith("ws1", { contactIds: ["a", "b"], add: ["VIP"] });
+    expect(tags.assign).toHaveBeenCalledWith("ws1", { contactIds: ["a", "b"], add: ["VIP"] }, { emitTriggers: true });
     await svc.run("ws1", { ids: ["a", "b"], op: "removeTags", names: ["Old"] });
-    expect(tags.assign).toHaveBeenLastCalledWith("ws1", { contactIds: ["a", "b"], remove: ["Old"] });
+    expect(tags.assign).toHaveBeenLastCalledWith("ws1", { contactIds: ["a", "b"], remove: ["Old"] }, { emitTriggers: true });
   });
 
   it("addToGroup adds to a manual group and notifies outbound", async () => {

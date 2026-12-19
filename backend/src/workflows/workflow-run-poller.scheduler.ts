@@ -1,8 +1,10 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { parseExpression } from "cron-parser";
 import { PaymentLockService } from "../billing/payment-lock.service";
+import { ConversationEventsService } from "../conversation-events/conversation-events.service";
 import { PrismaService } from "../prisma/prisma.service";
+import { cancelRuns, RUN_LIFETIME_MS } from "./workflow-run-end";
 import { WorkflowDispatchService } from "./workflow-dispatch.service";
 import { WorkflowRunnerService } from "./workflow-runner.service";
 
@@ -15,7 +17,22 @@ export class WorkflowRunPollerScheduler {
     private readonly runner: WorkflowRunnerService,
     private readonly dispatch: WorkflowDispatchService,
     private readonly paymentLock: PaymentLockService,
+    @Optional() private readonly events?: ConversationEventsService,
   ) {}
+
+  /**
+   * Parity: runs live at most 7 days. Active runs older than that (parked on
+   * a wait, a question or the payment lock) end with endReason lifetime_cap.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async expireOldRuns(now: Date = new Date()): Promise<number> {
+    try {
+      return await cancelRuns(this.prisma, this.events, { startedAt: { lt: new Date(now.getTime() - RUN_LIFETIME_MS) } }, "lifetime_cap");
+    } catch (e) {
+      this.log.warn(`expiring old workflow runs failed: ${(e as Error).message}`);
+      return 0;
+    }
+  }
 
   /** Locked or unknown (lookup failed) both mean "do not send now". */
   private async blocked(workspaceId: string): Promise<boolean> {

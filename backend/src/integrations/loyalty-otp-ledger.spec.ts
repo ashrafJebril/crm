@@ -167,10 +167,11 @@ describe("ZernioService.handleEvent with loyalty codes", () => {
       { enabled: false },
       { isConfigured: () => false },
     ];
-    // The ledger is the constructor's last argument; the optional ones before it stay unset.
+    // The ledger comes right before the last argument (the optional conversation-state
+    // service, which stays unset); the optional ones before it stay unset.
     const all: unknown[] = Array(ZernioService.length).fill(undefined);
     all.splice(0, args.length, ...args);
-    all[all.length - 1] = ledger;
+    all[all.length - 2] = ledger;
     return new (ZernioService as unknown as new (...a: unknown[]) => ZernioService)(...all);
   }
 

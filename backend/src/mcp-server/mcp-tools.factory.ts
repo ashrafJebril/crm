@@ -292,12 +292,13 @@ export class McpToolsFactory {
           name: z.string(),
           phone: z.string().optional(),
           industry: z.string(),
-          lifecycle: z.string(),
+          lifecycle: z.string().describe("A lifecycle stage key of this workspace (e.g. lead, hot_lead, customer)"),
           source: z.string(),
           value: z.string().optional(),
           tags: z.array(z.string()).optional(),
         }),
-        execute: (input) => unwrap(() => this.contacts.create(workspaceId, input)),
+        // respond.io parity: the AI is the actor of the lifecycle history row.
+        execute: (input) => unwrap(() => this.contacts.create(workspaceId, input, { actor: { type: "ai" } })),
       }),
 
       update_contact: createTool({
@@ -308,12 +309,16 @@ export class McpToolsFactory {
           name: z.string().optional(),
           phone: z.string().optional(),
           industry: z.string().optional(),
-          lifecycle: z.string().optional(),
+          lifecycle: z
+            .string()
+            .optional()
+            .describe("A lifecycle stage key of this workspace (e.g. lead, hot_lead, customer); unknown stages are rejected"),
           source: z.string().optional(),
           value: z.string().optional(),
           tags: z.array(z.string()).optional(),
         }),
-        execute: ({ id, ...dto }) => unwrap(() => this.contacts.update(workspaceId, id, dto)),
+        // respond.io parity: lifecycle changes are recorded with actor "ai" (history + timeline + trigger).
+        execute: ({ id, ...dto }) => unwrap(() => this.contacts.update(workspaceId, id, dto, { actor: { type: "ai" } })),
       }),
 
       // SP-17 (ruling 1): approved photos only; the filter lives in

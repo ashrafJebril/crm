@@ -1,6 +1,7 @@
 import { Logger } from "@nestjs/common";
 import { ZernioService } from "../integrations/zernio.service";
 import { WhatsAppService } from "../integrations/whatsapp.service";
+import { MetaWebhooksService } from "../integrations/meta-webhooks.service";
 import { makeFakePrisma } from "../channels/test-prisma";
 import { AdReferralService, upsertAdSourceFromSync } from "./ad-referral.service";
 import type { FetchCreative } from "./creative-rehost";
@@ -41,6 +42,23 @@ const refB = {
   video_url: "https://video.xx.fbcdn.net/v/b.mp4",
   ctwa_clid: "clid-B",
 };
+
+/** Meta's click-to-Messenger / click-to-Instagram-Direct referral (Zernio forwards it verbatim). */
+const dmRef = {
+  ref: "spring",
+  ad_id: "23850000000000001",
+  source: "ADS",
+  type: "OPEN_THREAD",
+  ads_context_data: { ad_title: "Red Luxury abaya", photo_url: "https://scontent.xx.fbcdn.net/v/red.jpg?oh=1" },
+};
+
+/** A Zernio event moved onto another platform's account. */
+const onPlatform = <T extends { message: Record<string, unknown>; account: Record<string, unknown> }>(evt: T, platform: string, accountId: string): T => ({
+  ...evt,
+  message: { ...evt.message, platform, sender: { id: "psid-1", name: "Khadra" } },
+  conversation: { id: "zc-dm", participantId: "psid-1", participantName: "Khadra" },
+  account: { accountId, platform },
+});
 
 const channel = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -408,14 +426,101 @@ describe("SP-15 referral capture", () => {
     expect(w.prisma.db.adSource[0]).toMatchObject({ firstReferredAt: at(2), lastReferredAt: at(9) });
   });
 
-  it("a Zernio referral on a non-WhatsApp account is ignored (ruling 4)", async () => {
+  it("a CTWA-shaped referral on an Instagram account captures nothing (wrong shape)", async () => {
     const w = world({ channel: [channel("IG", { kind: "instagram", externalId: "acc-IG" })] });
-    const evt = zEvent("ig-1", refA);
-    (evt.message as any).platform = "instagram";
-    (evt.account as any) = { accountId: "acc-IG", platform: "instagram" };
-    await w.zernio.handleEvent(evt);
+    await w.zernio.handleEvent(onPlatform(zEvent("ig-1", refA), "instagram", "acc-IG"));
     expect(w.prisma.db.message).toHaveLength(1);
     expect(w.prisma.db.adReferral).toHaveLength(0);
+  });
+
+  describe("click-to-Messenger / click-to-Instagram-Direct (Zernio)", () => {
+    it.each([
+      ["facebook", "acc-FB"],
+      ["instagram", "acc-IG"],
+    ])("a %s DM ad referral is captured as the conversation's first ad", async (platform, accountId) => {
+      const w = world({ channel: [channel("D", { kind: platform, externalId: accountId })] });
+      await w.zernio.handleEvent(onPlatform(zEvent("dm-1", dmRef), platform, accountId));
+      await w.ads.drain();
+      expect(w.prisma.db.adReferral).toHaveLength(1);
+      expect(w.prisma.db.adReferral[0]).toMatchObject({ provider: "zernio", ctwaClid: null, firstTouch: true, channelId: "D" });
+      expect(w.prisma.db.adSource[0]).toMatchObject({
+        sourceId: "23850000000000001",
+        sourceType: "ad",
+        headline: "Red Luxury abaya",
+        mediaType: "image",
+        mediaId: "media_1",
+      });
+      expect(w.prisma.db.conversation[0].adSourceId).toBe(w.prisma.db.adSource[0].id);
+    });
+
+    it("the same referral repeated on later messages is one touch", async () => {
+      const w = world({ channel: [channel("D", { kind: "facebook", externalId: "acc-FB" })] });
+      await atClock(1, () => w.zernio.handleEvent(onPlatform(zEvent("dm-1", dmRef), "facebook", "acc-FB")));
+      await atClock(2, () => w.zernio.handleEvent(onPlatform(zEvent("dm-2", dmRef), "facebook", "acc-FB")));
+      await w.ads.drain();
+      expect(w.prisma.db.message).toHaveLength(2);
+      expect(w.prisma.db.adReferral).toHaveLength(1);
+    });
+
+    it("an m.me link (not an ad) captures nothing", async () => {
+      const w = world({ channel: [channel("D", { kind: "facebook", externalId: "acc-FB" })] });
+      await w.zernio.handleEvent(onPlatform(zEvent("dm-1", { ...dmRef, source: "SHORTLINK" }), "facebook", "acc-FB"));
+      expect(w.prisma.db.adReferral).toHaveLength(0);
+    });
+
+    it("a channel that never carries referrals captures nothing", async () => {
+      const w = world();
+      const ctx = { workspaceId: "ws1", channelId: null, conversationId: "cv", contactId: "c", messageId: "m", at: NOW };
+      expect(await w.ads.captureZernio({ metadata: { referral: dmRef } }, ctx, "telegram")).toBeNull();
+      expect(w.prisma.db.adSource ?? []).toHaveLength(0);
+    });
+  });
+
+  describe("click-to-Messenger / click-to-Instagram-Direct (Meta-direct)", () => {
+    const pageEvent = (object: "page" | "instagram", mid: string, referral: Record<string, unknown> | null) => ({
+      object,
+      entry: [
+        {
+          id: "page-1",
+          messaging: [
+            {
+              sender: { id: "psid-1" },
+              recipient: { id: "page-1" },
+              timestamp: NOW.getTime(),
+              message: { mid, text: "كم سعر الجلابية؟", ...(referral ? { referral } : {}) },
+            },
+          ],
+        },
+      ],
+    });
+    const metaWorld = (platform: "facebook" | "instagram") => {
+      const w = world({
+        integration: [{ id: "int-1", workspaceId: "ws1", platform, provider: "meta", pageId: "page-1" }],
+      } as never);
+      const svc = new MetaWebhooksService(w.prisma, { emitToWorkspace: jest.fn() } as never, w.ads);
+      return { ...w, svc };
+    };
+
+    it.each([
+      ["page", "facebook"],
+      ["instagram", "instagram"],
+    ] as const)("object=%s: the message's ad referral is captured once, redelivery is a no-op", async (object, platform) => {
+      const w = metaWorld(platform);
+      await w.svc.handle(pageEvent(object, "mid.1", dmRef));
+      await w.svc.handle(pageEvent(object, "mid.1", dmRef));
+      await w.ads.drain();
+      expect(w.prisma.db.message).toHaveLength(1);
+      expect(w.prisma.db.adReferral).toHaveLength(1);
+      expect(w.prisma.db.adReferral[0]).toMatchObject({ provider: "meta", firstTouch: true, messageId: w.prisma.db.message[0].id });
+      expect(w.prisma.db.conversation[0]).toMatchObject({ channel: platform, adSourceId: w.prisma.db.adSource[0].id });
+    });
+
+    it("a message without a referral captures nothing", async () => {
+      const w = metaWorld("facebook");
+      await w.svc.handle(pageEvent("page", "mid.1", null));
+      expect(w.prisma.db.message).toHaveLength(1);
+      expect(w.prisma.db.adReferral ?? []).toHaveLength(0);
+    });
   });
 
   it("redelivered referral is a no-op (capture called twice for one message)", async () => {

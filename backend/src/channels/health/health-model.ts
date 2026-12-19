@@ -122,6 +122,65 @@ export interface ChannelHealth {
   lastKnown: Partial<Record<FieldName, LastKnown>>;
   /** Null only between `mergeHealth` and `evaluateAlerts` (the service sets it before writing). */
   alerts: HealthAlerts | null;
+  /**
+   * parity:meta — a Meta-direct Facebook Page / Instagram channel's health
+   * (token validity + the Page's webhook subscription). Present only on
+   * those channels; their WhatsApp signals are all `unsupported`.
+   */
+  page?: PageHealth;
+}
+
+// ─── Facebook / Instagram (parity:meta) ─────────────────────────────────────
+
+export type PageTokenValue = "valid" | "invalid" | Unknown;
+export type PageSubscriptionValue = "subscribed" | "partial" | "not_subscribed" | Unknown;
+
+export interface PageHealth {
+  kind: "facebook" | "instagram";
+  /** The Page the webhook subscription lives on (IG: its linked Page). */
+  pageId: string | null;
+  token: {
+    value: PageTokenValue;
+    /** ISO; null when unknown or the token never expires. */
+    expiresAt: string | null;
+    scopes: string[];
+    missingScopes: string[];
+    error: SignalError;
+  };
+  subscription: {
+    value: PageSubscriptionValue;
+    fields: string[];
+    missingFields: string[];
+    error: SignalError;
+  };
+}
+
+/** True when the page read answered anything. */
+export function pageReadAnything(p: PageHealth): boolean {
+  return p.token.value !== UNKNOWN || p.subscription.value !== UNKNOWN;
+}
+
+/** Tokens expiring within this window raise `token_expiring`. */
+export const TOKEN_EXPIRY_WARN_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function pageIssues(p: PageHealth, now: Date = new Date()): string[] {
+  const out: string[] = [];
+  if (p.token.value === "invalid") out.push("token_invalid");
+  if (p.token.value === "valid" && p.token.expiresAt && Date.parse(p.token.expiresAt) - now.getTime() < TOKEN_EXPIRY_WARN_MS) {
+    out.push("token_expiring");
+  }
+  if (p.token.missingScopes.length) out.push("permissions_missing");
+  if (p.subscription.value === "not_subscribed") out.push("webhook_not_subscribed");
+  if (p.subscription.value === "partial") out.push("webhook_fields_missing");
+  if (p.token.value === UNKNOWN || p.subscription.value === UNKNOWN) out.push("check_incomplete");
+  return out;
+}
+
+export function pageOverall(p: PageHealth, issues: string[] = pageIssues(p)): Overall {
+  if (p.token.value === "invalid" || p.subscription.value === "not_subscribed") return "critical";
+  if (issues.some((i) => i !== "check_incomplete")) return "attention";
+  if (p.token.value === "valid" && p.subscription.value === "subscribed") return "healthy";
+  return "unknown";
 }
 
 /** What `ChannelDto.health` carries: no alerts, no template items. */
@@ -155,6 +214,8 @@ export interface RawHealthRead {
   accountId?: string | null;
   fields: Partial<Record<FieldName, RawField>>;
   templates: { items: RawTemplate[]; truncated: boolean } | { error: Exclude<SignalError, null> };
+  /** parity:meta — a Facebook / Instagram channel's page read. */
+  page?: PageHealth;
 }
 
 // ─── Normalizers ────────────────────────────────────────────────────────────
@@ -374,6 +435,7 @@ const KEEPS_LAST: ReadonlySet<SignalError> = new Set<SignalError>([
 
 /** True when the provider answered at least one field or the template list. */
 export function readAnything(read: RawHealthRead): boolean {
+  if (read.page && pageReadAnything(read.page)) return true;
   return Object.values(read.fields).some((f) => !!f && !("error" in f)) || !("error" in read.templates);
 }
 
@@ -429,7 +491,8 @@ export function mergeHealth(
       ? { value: UNKNOWN, checkedAt: read.templates.error === "unsupported" ? null : at, error: read.templates.error }
       : { value: summarizeTemplates(read.templates.items, { truncated: read.templates.truncated }), checkedAt: at, error: null };
   const base = { ...signals, templates };
-  const issues = computeIssues(base);
+  // parity:meta — a Facebook / Instagram channel's health is its page block.
+  const issues = read.page ? pageIssues(read.page, opts.now) : computeIssues(base);
   return {
     v: 1,
     provider: read.provider,
@@ -439,12 +502,13 @@ export function mergeHealth(
     // its own attempt time and error).
     checkedAt: readAnything(read) ? at : (previous?.checkedAt ?? null),
     trigger: opts.trigger,
-    overall: computeOverall(base, issues),
+    overall: read.page ? pageOverall(read.page, issues) : computeOverall(base, issues),
     ...signals,
     templates,
     issues,
     lastKnown,
     alerts: previous?.alerts ?? null,
+    ...(read.page ? { page: read.page } : {}),
   };
 }
 

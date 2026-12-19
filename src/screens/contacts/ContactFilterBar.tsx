@@ -6,7 +6,8 @@ import {
   activeCount, EMPTY_CONTACT_FILTER, opsForType,
   type ContactFilter, type FieldFilter, type FieldOp,
 } from "./contactFilter";
-import { LIFECYCLES, lifecycleLabel } from "./lifecycle";
+import { stageLabel, stageOptions } from "./lifecycle";
+import { useLifecycleStages } from "../inbox/parity/useLifecycleStages";
 
 interface Props {
   tx: Tx;
@@ -64,6 +65,9 @@ export function ContactFilterBar({ tx, lang, filter, onChange, tags, team, pipel
   const set = (p: Partial<ContactFilter>) => onChange({ ...filter, ...p });
   const toggleIn = (arr: string[], v: string) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
   const n = activeCount(filter);
+  const { stages } = useLifecycleStages();
+  const blockedLabel =
+    filter.blocked === "only" ? tx("Blocked only", "المحظورون فقط") : filter.blocked === "exclude" ? tx("Hide blocked", "إخفاء المحظورين") : "";
   const pipeline = pipelines.find((p) => p.id === filter.pipelineId);
   const ownerName =
     filter.ownerId === "none" ? tx("Unassigned", "غير مسند") : team.find((m) => m.id === filter.ownerId)?.name;
@@ -80,10 +84,10 @@ export function ContactFilterBar({ tx, lang, filter, onChange, tags, team, pipel
         trigger={<>{tx("Lifecycle", "المرحلة")}{filter.lifecycle.length > 0 && ` · ${filter.lifecycle.length}`}</>}>
         {() => (
           <div>
-            {LIFECYCLES.map((l) => (
+            {stageOptions(stages, "").map((l) => (
               <label key={l} style={ROW}>
                 <input type="checkbox" checked={filter.lifecycle.includes(l)} onChange={() => set({ lifecycle: toggleIn(filter.lifecycle, l) })} />
-                {lifecycleLabel(tx, l)}
+                <span dir="auto">{stageLabel(tx, stages, l)}</span>
               </label>
             ))}
           </div>
@@ -162,6 +166,32 @@ export function ContactFilterBar({ tx, lang, filter, onChange, tags, team, pipel
       <Popover role="dialog" ariaLabel={tx("Not a lead", "ليس عميلًا محتملًا")} triggerClassName={chipClass(filter.notALead !== null)} panelStyle={PANEL}
         trigger={<>{tx("Not a lead", "ليس عميلًا محتملًا")}{filter.notALead !== null && ` · ${yn(filter.notALead)}`}</>}>
         {() => <Tri tx={tx} value={filter.notALead} onPick={(v) => set({ notALead: v })} yes={tx("Not a lead", "ليس عميلًا محتملًا")} no={tx("Lead", "عميل محتمل")} />}
+      </Popover>
+
+      <Popover role="dialog" ariaLabel={tx("Blocked", "المحظورون")} triggerClassName={chipClass(!!filter.blocked)} panelStyle={PANEL}
+        trigger={<>{tx("Blocked", "المحظورون")}{filter.blocked ? ` · ${blockedLabel}` : ""}</>}>
+        {(close) => (
+          <div style={{ display: "grid", gap: 4 }}>
+            {([
+              [null, tx("Include blocked", "إظهار الجميع")],
+              ["exclude", tx("Hide blocked", "إخفاء المحظورين")],
+              ["only", tx("Blocked only", "المحظورون فقط")],
+            ] as const).map(([v, label]) => (
+              <button
+                key={String(v)}
+                type="button"
+                className={chipClass((filter.blocked ?? null) === v)}
+                aria-pressed={(filter.blocked ?? null) === v}
+                onClick={() => {
+                  set({ blocked: v });
+                  close();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </Popover>
 
       <Popover role="dialog" ariaLabel={tx("Custom field", "حقل مخصص")} triggerClassName={chipClass(filter.fields.length > 0)} panelStyle={{ ...PANEL, minWidth: 280 }}

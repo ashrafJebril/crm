@@ -18,7 +18,9 @@ import { inBucket, needsAttention, type FilterCtx, type InboxBucket } from "./in
  */
 export type BaseViewId =
   | "mine" | "needs-reply" | "unassigned" | "open" | "done"
-  | "unread" | "pending" | "closed" | "spam" | "all";
+  | "unread" | "pending" | "closed" | "spam" | "all"
+  // respond.io parity: snoozed threads (hidden from the working views) and the ones I collaborate on.
+  | "snoozed" | "collaborating";
 export type ViewId = BaseViewId | `channel:${string}` | `member:${string}`;
 
 /** The AI agent as a "member" (conversations it is answering). */
@@ -26,7 +28,7 @@ export const AI_MEMBER = "ai";
 
 export const PRIMARY_VIEWS: readonly BaseViewId[] = ["mine", "needs-reply", "unassigned", "open", "done"];
 /** The "More" group: the remaining old status chips. */
-export const MORE_VIEWS: readonly BaseViewId[] = ["unread", "pending", "closed", "spam", "all"];
+export const MORE_VIEWS: readonly BaseViewId[] = ["collaborating", "snoozed", "unread", "pending", "closed", "spam", "all"];
 const BASE = new Set<string>([...PRIMARY_VIEWS, ...MORE_VIEWS]);
 
 const VIEW_BUCKET: Partial<Record<BaseViewId, InboxBucket>> = {
@@ -70,7 +72,25 @@ const isOpen = (c: Conversation, ctx: FilterCtx) => inBucket(c, "human", ctx);
 /** Is the AI agent answering this conversation (on, not paused by a human reply)? */
 export const aiAnswering = (c: Conversation) => c.aiEnabled === true && !c.aiPausedAt;
 
+/** Snoozed until a time still ahead (respond.io parity). */
+export const isSnoozedConv = (c: Pick<Conversation, "snoozedUntil">, now: number = Date.now()): boolean => {
+  if (!c.snoozedUntil) return false;
+  const t = Date.parse(c.snoozedUntil);
+  return Number.isFinite(t) && t > now;
+};
+
+/** Views that still list a snoozed conversation; every working view hides it until it wakes. */
+const KEEPS_SNOOZED = new Set<string>(["snoozed", "all", "done", "closed", "spam"]);
+
 export function matchesView(c: Conversation, view: ViewId, ctx: FilterCtx): boolean {
+  const snoozed = isSnoozedConv(c, ctx.now ?? Date.now());
+  if (view === "snoozed") return snoozed;
+  if (snoozed && !KEEPS_SNOOZED.has(view)) return false;
+  if (view === "collaborating") {
+    if (!ctx.meId || ctx.isLive(c)) return false;
+    if (c.status === "resolved" || c.status === "closed" || c.status === "spam") return false;
+    return (c.collaboratorIds ?? []).includes(ctx.meId);
+  }
   if (view === "needs-reply") return needsAttention(c, ctx);
   if (view.startsWith("channel:")) return isOpen(c, ctx) && c.channel === view.slice(8);
   if (view.startsWith("member:")) {

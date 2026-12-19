@@ -180,3 +180,28 @@ describe("WorkflowRunPollerScheduler", () => {
     });
   });
 });
+
+describe("WorkflowRunPollerScheduler.expireOldRuns (7-day run lifetime)", () => {
+  it("cancels active runs started more than 7 days ago with endReason lifetime_cap", async () => {
+    const prisma: any = {
+      workflowRun: {
+        findMany: jest.fn().mockResolvedValue([{ id: "old", workspaceId: "ws1", workflowId: "wf1", conversationId: null, contactId: "c1", isTest: false }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      workflow: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const s = new WorkflowRunPollerScheduler(prisma, {} as never, {} as never, { isLocked: jest.fn() } as never);
+    const now = new Date("2026-12-19T00:00:00Z");
+    expect(await s.expireOldRuns(now)).toBe(1);
+    expect(prisma.workflowRun.findMany.mock.calls[0][0].where).toEqual({
+      startedAt: { lt: new Date("2026-12-12T00:00:00Z") },
+      status: { in: ["running", "waiting"] },
+    });
+    expect(prisma.workflowRun.updateMany.mock.calls[0][0].data).toMatchObject({ status: "cancelled", endReason: "lifetime_cap" });
+  });
+  it("never throws", async () => {
+    const prisma: any = { workflowRun: { findMany: jest.fn().mockRejectedValue(new Error("db")) } };
+    const s = new WorkflowRunPollerScheduler(prisma, {} as never, {} as never, { isLocked: jest.fn() } as never);
+    await expect(s.expireOldRuns()).resolves.toBe(0);
+  });
+});

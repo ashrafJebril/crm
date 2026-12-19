@@ -131,6 +131,18 @@ export class PrismaService implements OnModuleDestroy {
   get otpDispatch() { return this.client.otpDispatch; }
   get webhookEndpoint() { return this.client.webhookEndpoint; }
   get webhookDelivery() { return this.client.webhookDelivery; }
+  /** respond.io parity. */
+  get lifecycleStage() { return this.client.lifecycleStage; }
+  get contactLifecycleHistory() { return this.client.contactLifecycleHistory; }
+  get team() { return this.client.team; }
+  get teamMember() { return this.client.teamMember; }
+  get conversationCollaborator() { return this.client.conversationCollaborator; }
+  get closingCategory() { return this.client.closingCategory; }
+  get conversationEvent() { return this.client.conversationEvent; }
+  get webhookEventRaw() { return this.client.webhookEventRaw; }
+  get order() { return this.client.order; }
+  get capiSettings() { return this.client.capiSettings; }
+  get capiEvent() { return this.client.capiEvent; }
 
   get $transaction() { return this.client.$transaction.bind(this.client); }
   get $executeRaw() { return this.client.$executeRaw.bind(this.client); }

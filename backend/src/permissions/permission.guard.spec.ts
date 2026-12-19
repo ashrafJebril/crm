@@ -194,15 +194,16 @@ describe("PermissionGuard", () => {
       permissions: { roleId: "r", key: role, name: role, nameAr: role, permissions: SYSTEM_ROLES[role].permissions, conversationVisibility: "all" },
     });
     const del = { op: "delete", ids: ["c1"] } as never;
+    const actor = { type: "user", id: "u1" } as never;
     let err: any;
-    try { ctrl.bulk("ws1", del, reqAs("agent") as never); } catch (e) { err = e; }
+    try { ctrl.bulk("ws1", del, reqAs("agent") as never, actor); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(ForbiddenException);
     expect(err.getResponse()).toMatchObject({ permission: "contacts.delete" });
     expect(bulkSvc.run).not.toHaveBeenCalled();
 
-    await ctrl.bulk("ws1", { op: "tag", ids: ["c1"] } as never, reqAs("agent") as never);
-    await ctrl.bulk("ws1", del, reqAs("admin") as never);
-    await ctrl.bulk("ws1", del, { user: { ...user, isSuperAdmin: true } } as never);
+    await ctrl.bulk("ws1", { op: "tag", ids: ["c1"] } as never, reqAs("agent") as never, actor);
+    await ctrl.bulk("ws1", del, reqAs("admin") as never, actor);
+    await ctrl.bulk("ws1", del, { user: { ...user, isSuperAdmin: true } } as never, actor);
     expect(bulkSvc.run).toHaveBeenCalledTimes(3);
   });
 

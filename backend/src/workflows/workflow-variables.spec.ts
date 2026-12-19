@@ -37,3 +37,23 @@ describe("resolveVariables", () => {
     expect(resolveVariables("No variables here", context)).toBe("No variables here");
   });
 });
+
+describe("resolveVariables shorthand (respond.io style)", () => {
+  const ctx = {
+    trigger: { contact: { name: "سارة", phone: "+962790000000" }, conversation: { id: "c1" } },
+    steps: {},
+    vars: { city: "Amman" },
+  };
+  it("reads {{contact.x}} / {{conversation.x}} from the trigger payload", () => {
+    expect(resolveVariables("Hi {{contact.name}} ({{conversation.id}})", ctx)).toBe("Hi سارة (c1)");
+  });
+  it("keeps the explicit roots authoritative", () => {
+    expect(resolveVariables("{{trigger.contact.phone}} {{vars.city}}", ctx)).toBe("+962790000000 Amman");
+  });
+  it("does not fall back for a known root that is missing", () => {
+    expect(resolveVariables("[{{vars.contact}}]", { ...ctx, trigger: { ...ctx.trigger, vars: { contact: "x" } } })).toBe("[]");
+  });
+  it("still renders unknown paths as empty", () => {
+    expect(resolveVariables("[{{unknown.path}}]", ctx)).toBe("[]");
+  });
+});

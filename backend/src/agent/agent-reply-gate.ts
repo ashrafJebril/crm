@@ -5,6 +5,7 @@
  *
  * The order is fixed and pinned by test:
  *   (1) the emergency stop (`AgentSettings.stoppedAt`, ruling 3)
+ *   (1b) a blocked contact (respond.io parity: `Contact.blockedAt`)
  *   (2) the conversation's own switch (`aiEnabled`, then `aiPausedAt`)
  *   (3) an excluded tag on the contact (catalog ids resolved to current names)
  *   (4) the working-hours mode, in the workspace timezone
@@ -17,7 +18,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { AGENT_GATE_CACHE_MS } from "./agent-constants";
 import { agentAvailableAt, insideSchedule } from "./agent-hours";
 
-export type GateReason = "stopped" | "conversation_off" | "paused" | "excluded" | "outside_hours" | "within_hours" | "ok";
+export type GateReason = "stopped" | "blocked" | "conversation_off" | "paused" | "excluded" | "outside_hours" | "within_hours" | "ok";
 export interface GateDecision {
   reply: boolean;
   reason: GateReason;
@@ -29,6 +30,8 @@ export interface GateInput {
   conversation: { aiEnabled: boolean; aiPausedAt: Date | null } | null;
   /** The contact carries a tag named in the excluded list. */
   excluded: boolean;
+  /** respond.io parity: the contact is blocked (never answered). Optional for old callers. */
+  blocked?: boolean;
   hoursMode: string;
   schedule: unknown;
   now: Date;
@@ -37,6 +40,7 @@ export interface GateInput {
 
 export function agentReplyDecision(input: GateInput): GateDecision {
   if (input.stoppedAt) return { reply: false, reason: "stopped" };
+  if (input.blocked) return { reply: false, reason: "blocked" };
   if (input.conversation) {
     if (!input.conversation.aiEnabled) return { reply: false, reason: "conversation_off" };
     if (input.conversation.aiPausedAt) return { reply: false, reason: "paused" };
@@ -110,18 +114,23 @@ export class AgentReplyGate {
     // A conversation id that is not this workspace's is never answered.
     if (ctx.conversationId && !conversation) return { reply: false, reason: "conversation_off" };
     let excluded = false;
-    if (settings.excludedNames.length > 0 && ctx.contactId) {
+    let blocked = false;
+    if (ctx.contactId) {
       const contact = await this.prisma.contact.findFirst({
         where: { id: ctx.contactId, workspaceId },
-        select: { tags: true },
+        select: { tags: true, blockedAt: true },
       });
-      const names = new Set(settings.excludedNames);
-      excluded = contactTagNames(contact?.tags).some((t) => names.has(t));
+      blocked = !!contact?.blockedAt;
+      if (settings.excludedNames.length > 0) {
+        const names = new Set(settings.excludedNames);
+        excluded = contactTagNames(contact?.tags).some((t) => names.has(t));
+      }
     }
     return agentReplyDecision({
       stoppedAt: null,
       conversation: conversation ? { aiEnabled: Boolean(conversation.aiEnabled), aiPausedAt: conversation.aiPausedAt ?? null } : null,
       excluded,
+      blocked,
       hoursMode: settings.hoursMode,
       schedule: settings.schedule,
       now: ctx.now ?? new Date(),

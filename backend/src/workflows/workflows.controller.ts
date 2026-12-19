@@ -1,7 +1,7 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
 import { CurrentViewer, CurrentWorkspace } from "../common/current-workspace.decorator";
 import type { Viewer } from "../permissions/visibility";
-import { CreateWorkflowDto, TestWorkflowDto, UpdateWorkflowDto } from "./workflows.dto";
+import { CreateWorkflowDto, ListRunsQuery, TestWorkflowDto, TriggerWorkflowDto, UpdateWorkflowDto } from "./workflows.dto";
 import { WorkflowsService } from "./workflows.service";
 
 @Controller("workflows")
@@ -11,6 +11,18 @@ export class WorkflowsController {
   @Get()
   list(@CurrentWorkspace() workspaceId: string) {
     return this.svc.list(workspaceId);
+  }
+
+  /** Parity: import an exported workflow as a draft (body = the export document). */
+  @Post("import")
+  importWorkflow(@CurrentWorkspace() workspaceId: string, @Body() body: Record<string, unknown>) {
+    return this.svc.importDoc(workspaceId, body);
+  }
+
+  /** Parity: take a contact out of one run (allowManualStop, or workflow managers). */
+  @Post("runs/:runId/stop")
+  stopRun(@CurrentWorkspace() workspaceId: string, @Param("runId") runId: string, @CurrentViewer() viewer: Viewer) {
+    return this.svc.stopRun(workspaceId, runId, viewer);
   }
 
   @Get(":id")
@@ -47,6 +59,38 @@ export class WorkflowsController {
     return this.svc.deactivate(workspaceId, id);
   }
 
+  /** Parity: Stopped — every contact inside leaves. */
+  @Post(":id/stop")
+  stop(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.svc.stop(workspaceId, id);
+  }
+
+  @Post(":id/duplicate")
+  duplicate(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.svc.duplicate(workspaceId, id);
+  }
+
+  @Get(":id/export")
+  exportWorkflow(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.svc.exportDoc(workspaceId, id);
+  }
+
+  @Get(":id/stats")
+  stats(@CurrentWorkspace() workspaceId: string, @Param("id") id: string) {
+    return this.svc.stats(workspaceId, id);
+  }
+
+  /** Parity: start a published Manual-trigger workflow for a contact (API / AI). */
+  @Post(":id/trigger")
+  trigger(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @Body() dto: TriggerWorkflowDto,
+    @CurrentViewer() viewer: Viewer,
+  ) {
+    return this.svc.triggerManual(workspaceId, id, dto, viewer);
+  }
+
   @Post(":id/test")
   test(
     @CurrentWorkspace() workspaceId: string,
@@ -61,8 +105,10 @@ export class WorkflowsController {
     @CurrentWorkspace() workspaceId: string,
     @Param("id") id: string,
     @CurrentViewer() viewer: Viewer,
+    @Query() query: ListRunsQuery,
   ) {
-    return this.svc.listRuns(workspaceId, id, viewer);
+    const q = query ?? {};
+    return q.paged ? this.svc.listRunsPaged(workspaceId, id, viewer, q) : this.svc.listRuns(workspaceId, id, viewer, q);
   }
 
   @Get(":id/runs/:runId")
@@ -73,5 +119,21 @@ export class WorkflowsController {
     @CurrentViewer() viewer: Viewer,
   ) {
     return this.svc.getRun(workspaceId, id, runId, viewer);
+  }
+}
+
+/** Parity: a contact's workflow runs (the inbox contact panel: active runs + Stop). */
+@Controller("contacts")
+export class ContactWorkflowRunsController {
+  constructor(private readonly svc: WorkflowsService) {}
+
+  @Get(":id/workflow-runs")
+  list(
+    @CurrentWorkspace() workspaceId: string,
+    @Param("id") id: string,
+    @CurrentViewer() viewer: Viewer,
+    @Query("active") active?: string,
+  ) {
+    return this.svc.contactRuns(workspaceId, id, viewer, active === "1" || active === "true");
   }
 }

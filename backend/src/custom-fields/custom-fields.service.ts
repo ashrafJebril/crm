@@ -1,8 +1,18 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { EventEmitter2 } from "@nestjs/event-emitter";
+import { isEmail, isURL } from "class-validator";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { normalizeDigits } from "../contacts/contact-name";
 import { CreateCustomFieldDto, UpdateCustomFieldDto } from "./custom-fields.dto";
+import { latinKey, uniqueKey } from "../lifecycle-stages/latin-key";
+import { emitTrigger } from "../parity/parity-triggers";
+import { loadTriggerContact } from "../contacts/trigger-contact";
+
+/** Custom field keys: latin, start with a letter, up to 80 characters. */
+export const FIELD_KEY_RE = /^[a-z][a-z0-9_]{0,79}$/;
+const FIELD_KEY_MAX = 80;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export type FieldOp = "eq" | "contains" | "gt" | "lt" | "set" | "unset";
 
@@ -52,8 +62,16 @@ export function fieldWhere(
   });
   switch (def.type) {
     case "text":
-      if (op === "eq") return some({ equals: value });
+    case "email":
+    case "url":
+      if (op === "eq") return some({ equals: def.type === "email" ? value.trim().toLowerCase() : value });
       if (op === "contains") return some({ string_contains: value });
+      throw bad();
+    case "time":
+      if (!TIME_RE.test(value)) throw new BadRequestException("invalid time");
+      if (op === "eq") return some({ equals: value });
+      if (op === "gt") return some({ gt: value });
+      if (op === "lt") return some({ lt: value });
       throw bad();
     case "select":
       if (op === "eq") return some({ equals: value });
@@ -117,6 +135,27 @@ export function validateValue(
     case "boolean":
       if (typeof v !== "boolean") throw fail("must be a boolean");
       return v;
+    case "email": {
+      if (typeof v !== "string") throw fail("must be a string");
+      const e = v.trim().toLowerCase();
+      if (e.length > 254 || !isEmail(e)) throw fail("must be an email");
+      return e;
+    }
+    case "url": {
+      if (typeof v !== "string") throw fail("must be a string");
+      const u = v.trim();
+      if (u.length > 2000 || !isURL(u, { require_protocol: true, protocols: ["http", "https"] })) {
+        throw fail("must be a URL starting with http:// or https://");
+      }
+      return u;
+    }
+    case "time": {
+      // 24h "HH:MM"; Arabic digits accepted, "9:05" padded.
+      if (typeof v !== "string") throw fail("must be HH:MM");
+      const t = normalizeDigits(v.trim()).replace(/^(\d):/, "0$1:");
+      if (!TIME_RE.test(t)) throw fail("must be HH:MM (24h)");
+      return t;
+    }
     default:
       throw fail("unknown type");
   }
@@ -124,7 +163,11 @@ export function validateValue(
 
 @Injectable()
 export class CustomFieldsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // respond.io parity: `contact_field_updated` workflow trigger (absent in hand-built specs).
+    @Optional() private readonly events?: EventEmitter2,
+  ) {}
 
   list(workspaceId: string, includeArchived = false) {
     return this.prisma.customFieldDef.findMany({
@@ -143,9 +186,19 @@ export class CustomFieldsService {
       select: { key: true },
     });
     const keys = new Set(existing.map((e: { key: string }) => e.key));
-    const base = slugify(dto.label) || `field_${existing.length + 1}`;
-    let key = base;
-    for (let i = 2; keys.has(key); i++) key = `${base}_${i}`;
+    let key: string;
+    if (dto.key !== undefined && dto.key !== null && dto.key !== "") {
+      if (!FIELD_KEY_RE.test(dto.key)) {
+        throw new BadRequestException("key must be lowercase latin letters, digits or _ and start with a letter");
+      }
+      if (keys.has(dto.key)) throw new ConflictException({ message: "A field with this key exists", code: "custom_fields.key_taken" });
+      key = dto.key;
+    } else {
+      // Arabic labels are transliterated ("المدينة" → "almdyna"); field_N when nothing usable is left.
+      const base =
+        latinKey(dto.label, "f", FIELD_KEY_MAX) || latinKey(dto.labelAr, "f", FIELD_KEY_MAX) || `field_${existing.length + 1}`;
+      key = uniqueKey(base, keys, FIELD_KEY_MAX);
+    }
 
     return this.prisma.customFieldDef.create({
       data: {
@@ -230,7 +283,12 @@ export class CustomFieldsService {
     }));
   }
 
-  async setForContact(workspaceId: string, contactId: string, values: Record<string, unknown>) {
+  async setForContact(
+    workspaceId: string,
+    contactId: string,
+    values: Record<string, unknown>,
+    opts: { emitTriggers?: boolean } = {},
+  ) {
     await this.assertContact(workspaceId, contactId);
     const ids = Object.keys(values ?? {});
     const defs = ids.length
@@ -239,15 +297,23 @@ export class CustomFieldsService {
         })
       : [];
     const defMap = new Map<string, any>(defs.map((d: any) => [d.id, d]));
+    const before = ids.length
+      ? ((await this.prisma.customFieldValue.findMany({ where: { contactId, defId: { in: ids } } })) ?? [])
+      : [];
+    const oldByDef = new Map<string, unknown>(before.map((v: { defId: string; value: unknown }) => [v.defId, v.value]));
+    const changes: Array<{ key: string; value: unknown; oldValue: unknown }> = [];
     const ops: Prisma.PrismaPromise<unknown>[] = [];
     for (const id of ids) {
       const def = defMap.get(id);
       if (!def) throw new NotFoundException(`field ${id} not found`);
       const v = values[id];
+      const oldValue = oldByDef.has(id) ? oldByDef.get(id) : null;
       if (v === null) {
+        if (oldValue !== null) changes.push({ key: def.key, value: null, oldValue });
         ops.push(this.prisma.customFieldValue.deleteMany({ where: { defId: id, contactId } }));
       } else {
         const value = validateValue(def, v);
+        if (JSON.stringify(value) !== JSON.stringify(oldValue)) changes.push({ key: def.key, value, oldValue });
         ops.push(
           this.prisma.customFieldValue.upsert({
             where: { defId_contactId: { defId: id, contactId } },
@@ -258,6 +324,25 @@ export class CustomFieldsService {
       }
     }
     if (ops.length) await this.prisma.$transaction(ops);
+    if (opts.emitTriggers !== false) await this.emitFieldTriggers(workspaceId, contactId, changes);
     return this.readList(workspaceId, contactId);
+  }
+
+  /** After commit: one `contact_field_updated` per field whose value really changed. */
+  private async emitFieldTriggers(
+    workspaceId: string,
+    contactId: string,
+    changes: Array<{ key: string; value: unknown; oldValue: unknown }>,
+  ): Promise<void> {
+    if (!this.events || !changes.length) return;
+    const contact = (await loadTriggerContact(this.prisma, workspaceId, contactId)) ?? { id: contactId };
+    for (const c of changes) {
+      emitTrigger(this.events, workspaceId, "contact_field_updated", {
+        contact,
+        field: c.key,
+        value: c.value,
+        oldValue: c.oldValue,
+      });
+    }
   }
 }

@@ -64,12 +64,25 @@ import { AccountSecurityModule } from "./auth/account-security.module";
 import { MembersModule } from "./members/members.module";
 import { ApiKeysModule } from "./api-keys/api-keys.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
+// respond.io parity (global modules).
+import { ConversationEventsModule } from "./conversation-events/conversation-events.module";
+import { LifecycleStagesModule } from "./lifecycle-stages/lifecycle-stages.module";
+import { RoutingModule } from "./routing/routing.module";
+import { OrdersModule } from "./orders/orders.module";
+import { WebhookRawModule } from "./webhook-raw/webhook-raw.module";
 
 @Module({
   imports: [
     ScheduleModule.forRoot(),
     EventEmitterModule.forRoot(),
     PrismaModule,
+    // respond.io parity: global services used across feature modules.
+    ConversationEventsModule,
+    LifecycleStagesModule,
+    RoutingModule,
+    OrdersModule,
+    // parity:meta — raw Meta webhook store + super-admin replay.
+    WebhookRawModule,
     KewyIdentityModule,
     BillingModule,
     // SP-26: global email port and audit log, then members (invitations, handover).

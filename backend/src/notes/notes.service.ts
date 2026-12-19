@@ -6,6 +6,7 @@ import { CreateNoteDto, UpdateNoteDto } from "./notes.dto";
 import { NotificationsService } from "../notifications/notifications.service";
 import { canOpenRecord } from "../notifications/record-access";
 import { excerptOf, parseMentions, renderMentions } from "./mentions";
+import { CollaboratorsService } from "../routing/collaborators.service";
 
 export type MentionWarning = { userId: string; reason: "not_a_member" | "no_access" };
 
@@ -24,7 +25,26 @@ export class NotesService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     @Optional() private readonly perm?: PermissionService,
+    // respond.io parity (global RoutingModule): a mentioned member becomes a collaborator.
+    @Optional() private readonly collaborators?: CollaboratorsService,
   ) {}
+
+  /**
+   * respond.io parity: members @mentioned in a note on a DB conversation are
+   * added as its collaborators, BEFORE the mention access check, so an
+   * "assigned-only" agent who is mentioned can open the conversation.
+   * Best-effort (never throws); opaque provider thread ids are ignored.
+   */
+  private async addMentionedCollaborators(
+    workspaceId: string,
+    conversationId: string | null | undefined,
+    body: string,
+    authorUserId: string | null,
+  ) {
+    if (!this.collaborators || !conversationId) return;
+    const ids = parseMentions(body).filter((id) => id !== authorUserId);
+    if (ids.length) await this.collaborators.addMentioned(workspaceId, conversationId, ids, authorUserId);
+  }
 
   /** 404 when `conversationId` is a DB conversation hidden from `viewer`.
    *  (conversationId may also be an opaque FB thread id: no row, no block.) */
@@ -208,6 +228,7 @@ export class NotesService {
       });
       if (!t) throw new NotFoundException("Ticket not found");
     }
+    await this.addMentionedCollaborators(workspaceId, conversationId, dto.body, authorUserId);
     const { memberIds, warnings, send } = await this.processMentions(
       workspaceId,
       { conversationId, ticketId, contactId: dto.contactId },
@@ -240,6 +261,7 @@ export class NotesService {
   ) {
     const existing = await this.get(workspaceId, id, viewer);
     await this.assertCanChange(workspaceId, existing, viewer);
+    await this.addMentionedCollaborators(workspaceId, existing.conversationId, dto.body, actorUserId);
     const { memberIds, warnings, send } = await this.processMentions(
       workspaceId,
       existing,

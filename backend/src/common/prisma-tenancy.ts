@@ -89,6 +89,17 @@ const SCOPED_MODELS = new Set([
   // Loyalty OTP (defence in depth): the send and the webhook run without a
   // context and name the workspace or the Zernio account explicitly.
   "OtpDispatch",
+  // respond.io parity. (TeamMember / ConversationCollaborator have no
+  // workspaceId and are reached through their parent; WebhookEventRaw is
+  // written before the workspace is known.)
+  "LifecycleStage",
+  "ContactLifecycleHistory",
+  "Team",
+  "ClosingCategory",
+  "ConversationEvent",
+  "Order",
+  "CapiSettings",
+  "CapiEvent",
 ]);
 
 const READ_ACTIONS = new Set([

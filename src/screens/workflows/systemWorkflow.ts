@@ -3,7 +3,7 @@
  * in Settings → Automatic messages. The generic routes answer 409
  * `workflows.system_locked`, so the builder and list show them read-only.
  */
-import type { Workflow, WorkflowTriggerType } from "@/lib/types";
+import type { Workflow, WorkflowTriggerType } from "./types";
 import { STEP_META, TRIGGER_META, TRIGGER_ORDER, type StepGroup } from "./stepMeta";
 
 export const AUTOMATIC_MESSAGES_HREF = "#/settings?tab=automaticMessages";

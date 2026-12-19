@@ -11,6 +11,7 @@ import {
   IsOptional,
   IsString,
   Min,
+  ValidateIf,
 } from "class-validator";
 
 const cleanEmail = ({ value }: { value: unknown }) =>
@@ -60,6 +61,7 @@ export const BULK_OPS = [
   "setOptOut",
   "setNotALead",
   "addToPipeline",
+  "setLifecycle",
   "delete",
 ] as const;
 export type BulkOp = (typeof BULK_OPS)[number];
@@ -80,4 +82,6 @@ export class BulkContactsDto {
   @IsOptional() @IsString() pipelineId?: string;
   @IsOptional() @IsString() stageId?: string;
   @IsOptional() @IsBoolean() force?: boolean;
+  /** setLifecycle: a stage key, or null to clear. */
+  @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() lifecycle?: string | null;
 }

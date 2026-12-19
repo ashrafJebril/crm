@@ -143,6 +143,7 @@ describe("ContactsService.search", () => {
         source: "wa", value: "—", lastSeen: "2m", tags: [], convs: 0,
         firstName: "Sara", lastName: null, email: "", ownerId: undefined,
         marketingOptOut: undefined, notALead: undefined, createdAt: undefined,
+        blockedAt: null, lifecycleChangedAt: null,
       },
     ]);
   });

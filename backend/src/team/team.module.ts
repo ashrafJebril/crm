@@ -1,15 +1,26 @@
-import { Controller, Get, Module } from "@nestjs/common";
+import { Controller, Get, Module, Optional } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { CurrentWorkspace } from "../common/current-workspace.decorator";
 import { PermissionService } from "../permissions/permission.service";
 import { resolveMemberRole } from "../permissions/member-role";
+import { PresenceService } from "../realtime/presence.service";
+import { RealtimeModule } from "../realtime/realtime.module";
 
 @Controller("team")
 export class TeamController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly permissions: PermissionService,
+    // respond.io parity (absent in hand-built specs).
+    @Optional() private readonly presence?: PresenceService,
   ) {}
+
+  /** respond.io parity: every member's presence (online | away | offline). */
+  @Get("presence")
+  async presenceList(@CurrentWorkspace() workspaceId: string) {
+    if (!this.presence) return [];
+    return this.presence.list(workspaceId);
+  }
 
   @Get()
   async list(@CurrentWorkspace() workspaceId: string) {
@@ -45,5 +56,5 @@ export class TeamController {
   }
 }
 
-@Module({ controllers: [TeamController] })
+@Module({ imports: [RealtimeModule], controllers: [TeamController] })
 export class TeamModule {}

@@ -2,7 +2,7 @@ import { Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { PermissionService } from "../permissions/permission.service";
-import type { Viewer } from "../permissions/visibility";
+import { scopeAssigneeId, type Viewer } from "../permissions/visibility";
 
 interface ContactHit {
   id: string;
@@ -75,7 +75,7 @@ export class SearchService {
       this.perm.conversationScope(workspaceId, viewer),
     ]);
     // "assigned" visibility = only conversations assigned to the viewer.
-    const assigneeId = typeof scope.assigneeId === "string" ? scope.assigneeId : null;
+    const assigneeId = scopeAssigneeId(scope);
     // A scope that is neither empty nor assigneeId (non-member) matches nothing.
     const closed = Object.keys(scope).length > 0 && assigneeId === null;
     return { contacts, conversations: conversations && !closed, tickets, assigneeId };
@@ -136,7 +136,7 @@ export class SearchService {
     assigneeId: string | null = null,
   ): Promise<ConversationHit[]> {
     const onlyAssigned = assigneeId
-      ? Prisma.sql`AND conv."assigneeId" = ${assigneeId}`
+      ? Prisma.sql`AND (conv."assigneeId" = ${assigneeId} OR EXISTS (SELECT 1 FROM "ConversationCollaborator" cc WHERE cc."conversationId" = conv."id" AND cc."userId" = ${assigneeId}))`
       : Prisma.empty;
     return this.prisma.$queryRaw<ConversationHit[]>`
       SELECT

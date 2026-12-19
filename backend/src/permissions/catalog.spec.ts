@@ -29,7 +29,9 @@ describe("visibleConversationWhere", () => {
     expect(visibleConversationWhere({ conversationVisibility: "all" }, "u1")).toEqual({});
   });
   it("returns assignee filter for assigned", () => {
-    expect(visibleConversationWhere({ conversationVisibility: "assigned" }, "u1")).toEqual({ assigneeId: "u1" });
+    expect(visibleConversationWhere({ conversationVisibility: "assigned" }, "u1")).toEqual({
+      OR: [{ assigneeId: "u1" }, { collaborators: { some: { userId: "u1" } } }],
+    });
   });
   it("returns {} without an effective role (super-admin / impersonation)", () => {
     expect(visibleConversationWhere(null, "u1")).toEqual({});

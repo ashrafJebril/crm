@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  Inject,
 } from "@nestjs/common";
 import type { Viewer } from "../permissions/visibility";
 import { resolveTemplateHeader, type TemplateHeaderInput } from "./template-header";
@@ -43,6 +44,14 @@ import { HealthCheckTrigger } from "../channels/health/health-check-trigger";
 import { normalizeTemplateQuality } from "../channels/health/health-model";
 import { sentByData } from "../conversations/message-sender";
 import { AgentReplyGate } from "../agent/agent-reply-gate";
+import { EventEmitter2 } from "@nestjs/event-emitter";
+import { Prisma } from "@prisma/client";
+import { WORKFLOW_TRIGGER_EVENT, type WorkflowTriggerEvent } from "../workflows/workflow-events";
+import { CONVERSATION_STATE, type ConversationStateContract } from "../parity/parity-contracts";
+import { WebhookRawService, type RawRunContext } from "../webhook-raw/webhook-raw.service";
+import { isWaMediaType, mapWaMedia, type MessageAttachment, type WaMediaRef } from "../common/meta-attachments";
+import { rehostWhatsAppMedia, type FetchLike } from "../common/meta-media";
+import { insertOnceByMid } from "../common/meta-dedupe";
 
 /** Internal connect input: popup connects don't use a per-row verify token. */
 type WaConnectInput = Omit<ConnectWhatsAppDto, "verifyToken"> & { verifyToken?: string };
@@ -80,8 +89,10 @@ interface WebhookEntryChangeValue {
     type: string; // "text" | "image" | "audio" | "document" | ...
     text?: { body: string };
     image?: { id: string; caption?: string; mime_type?: string };
-    audio?: { id: string; mime_type?: string };
-    document?: { id: string; filename?: string; mime_type?: string };
+    audio?: { id: string; mime_type?: string; voice?: boolean };
+    document?: { id: string; filename?: string; mime_type?: string; caption?: string };
+    video?: { id: string; caption?: string; mime_type?: string };
+    sticker?: { id: string; mime_type?: string; animated?: boolean };
     // type "reaction": the reacted message's wamid and the emoji ("" = removed).
     reaction?: { message_id?: string; emoji?: string };
     // type "button": a template quick-reply tap.
@@ -225,7 +236,13 @@ export class WhatsAppService {
     // SP-20: the kewy-ai bridge asks the reply gate first (IntegrationsModule
     // provides it; hand-built specs that do not pass one keep today's rules).
     @Optional() private readonly replyGate?: AgentReplyGate,
+    // respond.io parity (parity:meta): raw webhook store + replay, the
+    // conversation state contract (parity:routing) and workflow triggers.
+    @Optional() private readonly raw?: WebhookRawService,
+    @Optional() @Inject(CONVERSATION_STATE) private readonly state?: ConversationStateContract,
+    @Optional() private readonly events?: EventEmitter2,
   ) {
+    this.raw?.register("meta_whatsapp", (p, ctx) => this.processWebhook(p as WebhookPayload, ctx));
     this.channels = channelResolver ?? new ChannelResolver(prisma);
     this.tracker = tracker ?? new RecipientTrackerService(prisma);
     this.attributor = attributor ?? new CampaignReplyAttributor(prisma, this.tracker);
@@ -1166,8 +1183,18 @@ export class WhatsAppService {
     return x.length === y.length && timingSafeEqual(x, y);
   }
 
+  /** Specs replace it (WhatsApp media download); production uses global fetch. */
+  fetchImpl?: FetchLike;
+
+  /** The webhook: store the body raw (parity:meta), process it, mark it. */
   async handleWebhook(payload: WebhookPayload) {
-    if (payload.object !== "whatsapp_business_account") return { ok: true, skipped: true };
+    if (!this.raw) return this.processWebhook(payload, { workspaceIds: new Set(), replay: false });
+    return this.raw.run("meta_whatsapp", payload, (ctx) => this.processWebhook(payload, ctx));
+  }
+
+  /** Processing only (the replay path calls this directly). Idempotent per wamid. */
+  async processWebhook(payload: WebhookPayload, ctx: RawRunContext = { workspaceIds: new Set(), replay: false }) {
+    if (payload?.object !== "whatsapp_business_account") return { ok: true, skipped: true };
     const entries = payload.entry ?? [];
     let processed = 0;
     for (const entry of entries) {
@@ -1214,6 +1241,7 @@ export class WhatsAppService {
           continue;
         }
         const workspaceId = ch.workspaceId;
+        ctx.workspaceIds.add(workspaceId);
         // Coexistence: echoes of messages sent from the phone, and imported
         // history. Stored without unread bumps, pipeline tickets or AI.
         for (const echo of v.message_echoes ?? []) {
@@ -1562,7 +1590,7 @@ export class WhatsAppService {
 
   private async ingestInbound(
     workspaceId: string,
-    channel: Pick<Channel, "id">,
+    channel: Channel,
     msg: NonNullable<WebhookEntryChangeValue["messages"]>[number],
     profileName: string | undefined,
   ) {
@@ -1612,55 +1640,99 @@ export class WhatsAppService {
 
     // Conversation key (SP-19): (workspace, contact, channelId). A legacy
     // null-channel thread is adopted only by the channel it resolves to.
-    let conv = await this.channels.findOrAdoptConversation(workspaceId, contact.id, {
+    const existing = await this.channels.findOrAdoptConversation(workspaceId, contact.id, {
       id: channel.id,
       kind: "whatsapp",
     });
-    const body = this.extractBody(msg);
-    const previewBase = body || `[${msg.type}]`;
-    if (!conv) {
-      conv = await this.prisma.conversation.create({
-        data: {
-          aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
-          workspaceId,
-          contactId: contact.id,
-          channelId: channel.id,
-          unread: 1,
-          pinned: false,
-          lastAt: "now",
-          lastFrom: "them",
-          preview: previewBase.slice(0, 140),
-          channel: "whatsapp",
-          status: "human",
-          intent: "—",
-          confidence: 0,
-        },
+
+    // parity:meta — media: download through the Graph media endpoint with the
+    // number's token and keep our own copy (the Graph URL needs the token and
+    // expires). A failed download keeps the message with its placeholder.
+    const attachments: MessageAttachment[] = [];
+    let attach: string | null = null;
+    if (isWaMediaType(msg.type)) {
+      const ref = (msg as unknown as Record<string, (WaMediaRef & { id?: string }) | undefined>)[msg.type];
+      const a = mapWaMedia(msg.type, ref ?? {});
+      attach = await rehostWhatsAppMedia(this.media, workspaceId, a, ref?.id, await this.inboundToken(channel), {
+        fileStem: `whatsapp-${wamid ?? Date.now()}`.slice(0, 120),
+        fetchImpl: this.fetchImpl,
       });
-    } else {
-      await this.prisma.conversation.update({
-        where: { id: conv.id },
-        data: {
-          preview: previewBase.slice(0, 140),
-          lastAt: "now",
-          lastFrom: "them",
-          unread: { increment: 1 },
-        },
-      });
+      attachments.push(a);
     }
+    const extracted = this.extractBody(msg);
+    const caption = attachments[0]?.caption ?? null;
+    const mediaTag = attachments[0] ? `[${attachments[0].type}]` : null;
+    // A captioned photo keeps its caption as the body; a bare media message
+    // stores the placeholder the inbox already knows ("[image]", "[audio]"…).
+    const body = extracted || caption || mediaTag || "";
+    const storedBody = body || `[${msg.type} message]`;
+    const previewBase = body || `[${msg.type}]`;
 
     const ts = Number(msg.timestamp) * 1000;
     const d = Number.isFinite(ts) ? new Date(ts) : new Date();
     const t = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    const created = await this.prisma.message.create({
-      data: {
-        workspaceId,
-        conversationId: conv.id,
-        from: "them",
-        body: body || `[${msg.type} message]`,
-        t,
-        metaMessageId: wamid ?? null,
-      },
+    // parity:meta — race-safe: the wamid check and the insert run under one
+    // advisory lock (meta-dedupe.ts). Unread is bumped after onInbound.
+    const stored = await insertOnceByMid(this.prisma, workspaceId, wamid, async (tx) => {
+      let conv = existing;
+      let convCreated = false;
+      if (!conv) {
+        conv = await tx.conversation.create({
+          data: {
+            aiEnabled: await aiOnForNewConversation(this.prisma, workspaceId),
+            workspaceId,
+            contactId: contact.id,
+            channelId: channel.id,
+            unread: 0,
+            pinned: false,
+            lastAt: "now",
+            lastFrom: "them",
+            preview: previewBase.slice(0, 140),
+            channel: "whatsapp",
+            status: "human",
+            intent: "—",
+            confidence: 0,
+          },
+        });
+        convCreated = true;
+      } else {
+        await tx.conversation.update({
+          where: { id: conv.id },
+          data: { preview: previewBase.slice(0, 140), lastAt: "now", lastFrom: "them" },
+        });
+      }
+      const created = await tx.message.create({
+        data: {
+          workspaceId,
+          conversationId: conv.id,
+          from: "them",
+          body: storedBody,
+          t,
+          metaMessageId: wamid ?? null,
+          attach,
+          ...(attachments.length ? { attachments: attachments as unknown as Prisma.InputJsonValue } : {}),
+        },
+      });
+      return { conv, convCreated, created };
     });
+    if (!stored) {
+      this.log.debug(`Duplicate inbound wamid=${wamid} — skipping`);
+      return;
+    }
+    const { conv, convCreated, created } = stored;
+
+    // parity:routing contract: reopen/snooze/lastIncomingAt; a blocked contact
+    // gets no unread bump, no pipeline ticket, no workflow and no AI reply.
+    const blocked = await this.onInboundState(workspaceId, conv.id, {
+      created: convCreated,
+      source: convCreated && msg.referral ? "ad" : "contact",
+      messageId: created.id,
+      firstMessage: storedBody,
+    });
+    if (!blocked) {
+      await this.prisma.conversation.update({ where: { id: conv.id }, data: { unread: { increment: 1 } } });
+    }
+
     // SP-12: a reply to a campaign sent from this number within 72 h,
     // with the tapped button's payload. The attributor never throws.
     const parts = metaReplyParts(msg);
@@ -1669,7 +1741,7 @@ export class WhatsAppService {
       channelId: channel.id,
       contactId: contact.id,
       phone: `+${waId}`,
-      text: parts.text || body || `[${msg.type} message]`,
+      text: parts.text || storedBody,
       buttonPayload: parts.buttonPayload,
       inboundMessageId: created?.id ?? null,
       at: d,
@@ -1691,6 +1763,7 @@ export class WhatsAppService {
       channelId: channel.id,
       conversationId: conv.id,
     });
+    if (blocked) return;
 
     // Open a pipeline ticket for the lead. The Zernio transport has always done
     // this (zernio.service.ts:1258) but the Meta path never did, so WhatsApp
@@ -1703,6 +1776,16 @@ export class WhatsAppService {
       "whatsapp",
       previewBase,
     );
+    // parity:meta — the `message_received` workflow trigger, as on Zernio.
+    this.events?.emit(WORKFLOW_TRIGGER_EVENT, {
+      workspaceId,
+      triggerType: "message_received",
+      payload: {
+        contact: { id: contact.id, name: contact.name },
+        conversation: { id: conv.id, channel: "whatsapp" },
+        message: { id: created.id, body: storedBody },
+      },
+    } satisfies WorkflowTriggerEvent);
 
     // Hand the message to the AI service if this thread has it enabled. Kept
     // last and awaited only for its own bounded timeout: everything above is
@@ -1724,7 +1807,7 @@ export class WhatsAppService {
         contactId: contact.id,
         channel: "whatsapp",
         messageId: wamid ?? null,
-        body: body || `[${msg.type} message]`,
+        body: storedBody,
         contactName: contact.name,
         contactPhone: contact.phone,
         // The customer just messaged us, so the 24h free-text window is open
@@ -1732,6 +1815,30 @@ export class WhatsAppService {
         windowOpen: true,
         receivedAt: d.toISOString(),
       });
+    }
+  }
+
+  /** CONVERSATION_STATE.onInbound → blocked? Absent or failing → false. */
+  private async onInboundState(
+    workspaceId: string,
+    conversationId: string,
+    opts: { created: boolean; source: "ad" | "contact"; messageId: string; firstMessage: string },
+  ): Promise<boolean> {
+    if (!this.state) return false;
+    try {
+      return (await this.state.onInbound(workspaceId, conversationId, opts)).blocked === true;
+    } catch (e) {
+      this.log.warn(`onInbound failed conv=${conversationId}: ${(e as Error)?.message ?? "error"}`);
+      return false;
+    }
+  }
+
+  /** The number's access token for media downloads (null when none is stored). */
+  private async inboundToken(channel: Channel): Promise<string | undefined> {
+    try {
+      return (await credentialsFor(this.prisma, channel)).accessToken;
+    } catch {
+      return undefined;
     }
   }
 

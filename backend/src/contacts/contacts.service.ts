@@ -17,6 +17,22 @@ import { SegmentsService } from "../segments/segments.service";
 import { WORKFLOW_TRIGGER_EVENT, WorkflowTriggerEvent } from "../workflows/workflow-events";
 import { buildContactWhere, type ContactListFilter } from "./contact-filter";
 import { HjzClientSyncService } from "../hjz-sync/hjz-client-sync.service";
+import { LifecycleStagesService, type LifecycleActor } from "../lifecycle-stages/lifecycle-stages.service";
+import { emitTrigger } from "../parity/parity-triggers";
+import { loadTriggerContact } from "./trigger-contact";
+
+/**
+ * Who is writing a contact and whether automation may react. Imports pass
+ * `emitTriggers: false` (respond.io imports never start workflows).
+ */
+export interface ContactWriteOptions {
+  actor?: LifecycleActor;
+  conversationId?: string | null;
+  emitTriggers?: boolean;
+}
+
+/** Standard contact fields that fire `contact_field_updated` when they change. */
+export const TRIGGER_STANDARD_FIELDS = ["name", "firstName", "lastName", "phone", "email"] as const;
 
 export const SELECT_ALL_CAP = 10_000;
 
@@ -38,6 +54,8 @@ interface ContactRow {
   lastSeen: string;
   tags: string;
   convs: number;
+  blockedAt?: Date | null;
+  lifecycleChangedAt?: Date | null;
 }
 
 function parseTags(raw: string): string[] {
@@ -69,6 +87,8 @@ const shape = (c: ContactRow) => ({
   lastSeen: c.lastSeen,
   tags: parseTags(c.tags),
   convs: c.convs,
+  blockedAt: c.blockedAt ?? null,
+  lifecycleChangedAt: c.lifecycleChangedAt ?? null,
 });
 
 @Injectable()
@@ -79,6 +99,7 @@ export class ContactsService {
     @Optional() private readonly events?: EventEmitter2,
     @Optional() private readonly hjzSync?: HjzClientSyncService,
     @Optional() private readonly perm?: PermissionService,
+    @Optional() private readonly lifecycle?: LifecycleStagesService,
   ) {}
 
   async list(workspaceId: string, opts: { segmentId?: string } = {}) {
@@ -332,11 +353,13 @@ export class ContactsService {
     return null;
   }
 
-  async create(workspaceId: string, dto: CreateContactDto) {
+  async create(workspaceId: string, dto: CreateContactDto, opts: ContactWriteOptions = {}) {
     const names = this.nameFields(dto);
     if (!names) throw new BadRequestException("name is required");
     const email = this.cleanEmail(dto.email);
     await this.assertOwner(workspaceId, dto.ownerId);
+    // Validated before the insert: an unknown stage must not leave a half-made contact.
+    const stageKey = this.lifecycle ? await this.lifecycle.resolveStageKey(workspaceId, dto.lifecycle) : undefined;
     const row = await this.prisma.contact.create({
       data: {
         workspaceId,
@@ -347,7 +370,8 @@ export class ContactsService {
         notALead: dto.notALead ?? false,
         phone: dto.phone != null ? normalizeDigits(dto.phone) : null,
         industry: dto.industry,
-        lifecycle: normalizeLifecycle(dto.lifecycle),
+        // With stages, the lifecycle is set below through setContactLifecycle (history + trigger).
+        lifecycle: this.lifecycle ? "" : normalizeLifecycle(dto.lifecycle),
         source: dto.source,
         value: dto.value ?? null,
         lastSeen: dto.lastSeen ?? "just now",
@@ -355,35 +379,79 @@ export class ContactsService {
         convs: dto.convs ?? 0,
       },
     });
-    const shaped = shape(row);
-    this.events?.emit(WORKFLOW_TRIGGER_EVENT, {
-      workspaceId,
-      triggerType: "contact_created",
-      payload: { contact: shaped },
-    } satisfies WorkflowTriggerEvent);
+    let created = row;
+    if (this.lifecycle && stageKey) {
+      await this.lifecycle.setContactLifecycle(workspaceId, row.id, stageKey, opts.actor ?? { type: "user" }, {
+        conversationId: opts.conversationId ?? null,
+        emitTrigger: opts.emitTriggers !== false,
+      });
+      created = { ...row, lifecycle: stageKey };
+    }
+    const shaped = shape(created);
+    if (opts.emitTriggers !== false) {
+      this.events?.emit(WORKFLOW_TRIGGER_EVENT, {
+        workspaceId,
+        triggerType: "contact_created",
+        payload: { contact: { ...shaped, fields: {} } },
+      } satisfies WorkflowTriggerEvent);
+    }
     // Connected to HJZ → create the customer there now (the sweep retries).
     void this.hjzSync?.pushContact(row.id);
     return shaped;
   }
 
-  async update(workspaceId: string, id: string, dto: UpdateContactDto) {
+  async update(workspaceId: string, id: string, dto: UpdateContactDto, opts: ContactWriteOptions = {}) {
     const stored = await this.prisma.contact.findFirst({ where: { id, workspaceId } });
     if (!stored) throw new NotFoundException("Contact not found");
     const names = this.nameFields(dto, stored);
     const email = this.cleanEmail(dto.email);
     await this.assertOwner(workspaceId, dto.ownerId);
+    // Lifecycle goes through the stage service (validation, history, timeline, trigger).
+    const lifecycle = dto.lifecycle !== undefined ? this.lifecycle : undefined;
+    const stageKey = lifecycle ? await lifecycle.resolveStageKey(workspaceId, dto.lifecycle) : undefined;
+    const { lifecycle: _lifecycle, ...rest } = dto;
     const row = await this.prisma.contact.update({
       where: { id },
       data: {
-        ...dto,
+        ...rest,
         ...(names ?? {}),
-        lifecycle: normalizeLifecycle(dto.lifecycle),
+        lifecycle: lifecycle ? undefined : normalizeLifecycle(dto.lifecycle),
         email,
         phone: dto.phone != null ? normalizeDigits(dto.phone) : dto.phone,
         tags: dto.tags !== undefined ? JSON.stringify(dto.tags) : undefined,
       },
     });
-    return shape(row);
+    let result = row;
+    if (lifecycle) {
+      const r = await lifecycle.setContactLifecycle(workspaceId, id, stageKey ?? null, opts.actor ?? { type: "user" }, {
+        conversationId: opts.conversationId ?? null,
+        emitTrigger: opts.emitTriggers !== false,
+      });
+      result = { ...row, lifecycle: r.to ?? "" };
+    }
+    if (opts.emitTriggers !== false && this.events) await this.emitUpdateTriggers(workspaceId, stored, result);
+    return shape(result);
+  }
+
+  /** contact_field_updated per changed standard field; contact_tag_updated per added/removed tag. */
+  private async emitUpdateTriggers(workspaceId: string, before: ContactRow, after: ContactRow) {
+    const changedFields = TRIGGER_STANDARD_FIELDS.filter((f) => (before[f] ?? null) !== (after[f] ?? null));
+    const beforeTags = new Set(parseTags(before.tags));
+    const afterTags = new Set(parseTags(after.tags));
+    const added = [...afterTags].filter((t) => !beforeTags.has(t));
+    const removed = [...beforeTags].filter((t) => !afterTags.has(t));
+    if (!changedFields.length && !added.length && !removed.length) return;
+    const contact = (await loadTriggerContact(this.prisma, workspaceId, after.id)) ?? { id: after.id };
+    for (const field of changedFields) {
+      emitTrigger(this.events, workspaceId, "contact_field_updated", {
+        contact,
+        field,
+        value: after[field] ?? null,
+        oldValue: before[field] ?? null,
+      });
+    }
+    for (const tag of added) emitTrigger(this.events, workspaceId, "contact_tag_updated", { contact, tag, action: "added" });
+    for (const tag of removed) emitTrigger(this.events, workspaceId, "contact_tag_updated", { contact, tag, action: "removed" });
   }
 
   async remove(workspaceId: string, id: string, force = false) {

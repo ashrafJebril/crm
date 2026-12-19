@@ -23,16 +23,26 @@ export class ConversationsController {
   constructor(private readonly svc: ConversationsService) {}
 
   /** `?channelId=` (repeatable) filters by effective channel, ANDed with the
-   *  viewer's conversation scope (SP-19). */
+   *  viewer's conversation scope (SP-19). respond.io parity: `?teamId=`,
+   *  `?collaborator=me`, `?snoozed=only|exclude`. */
   @Get() list(
     @CurrentWorkspace() workspaceId: string,
     @CurrentViewer() viewer: Viewer,
     @Query("channelId") channelId?: string | string[],
+    @Query("teamId") teamId?: string,
+    @Query("collaborator") collaborator?: string,
+    @Query("snoozed") snoozed?: string,
   ) {
     const channelIds = (Array.isArray(channelId) ? channelId : channelId ? [channelId] : []).filter(
       (v): v is string => typeof v === "string" && v.length > 0,
     );
-    return this.svc.list(workspaceId, viewer, { channelIds });
+    const one = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+    return this.svc.list(workspaceId, viewer, {
+      channelIds,
+      teamId: one(teamId),
+      collaborator: one(collaborator),
+      snoozed: one(snoozed),
+    });
   }
   @Get(":id") get(@CurrentWorkspace() workspaceId: string, @Param("id") id: string, @CurrentViewer() viewer: Viewer) { return this.svc.get(workspaceId, id, viewer); }
   @Post() create(@CurrentWorkspace() workspaceId: string, @Body() dto: CreateConversationDto) { return this.svc.create(workspaceId, dto); }

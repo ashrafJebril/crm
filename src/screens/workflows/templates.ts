@@ -1,12 +1,15 @@
 // Ready-made workflows people can install and then adjust. Every template
 // only uses steps the backend runner supports today. Most install complete;
-// the ones that send an approved WhatsApp template carry a `setup` note,
-// because only the workspace can pick which of its templates to use.
+// the ones that need a workspace choice (an approved WhatsApp template, a
+// team) carry a `setup` note, because only the workspace can make it.
 import type { Tx } from "@/lib/tx";
-import type { WorkflowStep, WorkflowStepGraph, WorkflowTriggerType } from "@/lib/types";
+import type { WorkflowSettings, WorkflowStep, WorkflowStepGraph, WorkflowTriggerType } from "./types";
+import { remapEdges } from "./graph";
 
 export interface WorkflowDraft {
   name: string;
+  description?: string;
+  settings?: WorkflowSettings;
   triggerType: WorkflowTriggerType;
   triggerConfig: Record<string, unknown>;
   graph: WorkflowStepGraph;
@@ -17,11 +20,22 @@ export interface WorkflowTemplate {
   name: [string, string];
   description: [string, string];
   triggerType: WorkflowTriggerType;
+  /** Starting trigger filters (merged over the Won-stage preset). */
+  triggerConfig?: Record<string, unknown>;
   /** Step ids here are symbolic; installing gives every step a fresh id. */
   steps: WorkflowStepGraph | ((tx: Tx) => WorkflowStepGraph);
-  /** What the user still has to do after installing (pick a WhatsApp template). */
+  /** What the user still has to do after installing (pick a WhatsApp template, a team…). */
   setup?: [string, string];
+  /**
+   * Whether the installed draft still has a step to finish before publishing.
+   * Defaults to true when there is a setup note; a note can also be just advice.
+   */
+  incomplete?: boolean;
 }
+
+/** Sunday to Thursday, 9:00 to 17:00: the usual working week in Jordan and the Gulf. */
+const NINE_TO_FIVE = [{ from: "09:00", to: "17:00" }];
+const WORK_WEEK = { sun: NINE_TO_FIVE, mon: NINE_TO_FIVE, tue: NINE_TO_FIVE, wed: NINE_TO_FIVE, thu: NINE_TO_FIVE };
 
 const chain = (...steps: WorkflowStep[]): WorkflowStepGraph => ({
   entry: steps[0]?.id ?? null,
@@ -203,7 +217,116 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         { id: "tag", type: "update_data", config: { operation: "add_tag", tag: "new-contact" } },
       ),
   },
+  {
+    id: "welcome-message",
+    name: ["Welcome new conversations", "الترحيب بالمحادثات الجديدة"],
+    description: [
+      "When a customer starts a conversation, greet them right away.",
+      "عندما يبدأ عميل محادثة، رحّب به فورًا.",
+    ],
+    triggerType: "conversation_opened",
+    triggerConfig: { sources: ["contact"] },
+    steps: (tx) =>
+      chain({
+        id: "welcome",
+        type: "send_whatsapp",
+        config: {
+          message: tx(
+            "Hi {{trigger.contact.name}}, thanks for reaching out! 👋 How can we help you today?",
+            "أهلًا {{trigger.contact.name}}، شكرًا لتواصلك معنا! 👋 كيف يمكننا مساعدتك اليوم؟",
+          ),
+        },
+      }),
+  },
+  {
+    id: "away-message",
+    name: ["Away message outside working hours", "رسالة الغياب خارج ساعات العمل"],
+    description: [
+      "When a conversation starts outside Sunday to Thursday, 9 to 5, tell the customer when the team will be back.",
+      "عندما تبدأ محادثة خارج أوقات العمل (الأحد إلى الخميس، من 9 إلى 5)، أخبر العميل متى يعود الفريق.",
+    ],
+    triggerType: "conversation_opened",
+    triggerConfig: { sources: ["contact"] },
+    steps: (tx) =>
+      chain(
+        {
+          id: "hours",
+          type: "date_time",
+          config: { timezone: "Asia/Amman", mode: "business_hours", hours: WORK_WEEK },
+          onFailure: "away",
+        },
+        {
+          id: "away",
+          type: "send_whatsapp",
+          config: {
+            message: tx(
+              "Thanks for your message! We're away right now. Our team is available Sunday to Thursday, 9 AM to 5 PM, and we'll reply as soon as we're back.",
+              "شكرًا لرسالتك! نحن خارج أوقات العمل حاليًا. فريقنا متاح من الأحد إلى الخميس، من 9 صباحًا حتى 5 مساءً، وسنرد عليك فور عودتنا.",
+            ),
+          },
+        },
+      ),
+  },
+  {
+    id: "round-robin-team",
+    name: ["Share new chats across a team", "توزيع المحادثات الجديدة على فريق"],
+    description: [
+      "Assign each new conversation to the next online member of a team, in turn.",
+      "أسند كل محادثة جديدة إلى العضو المتصل التالي في الفريق، بالتناوب.",
+    ],
+    triggerType: "conversation_opened",
+    triggerConfig: { sources: ["contact"] },
+    setup: ["Pick the team that should share new conversations.", "اختر الفريق الذي يتقاسم المحادثات الجديدة."],
+    steps: () =>
+      chain({ id: "assign", type: "assign", config: { target: "team", teamId: "", mode: "round_robin", onlineOnly: true } }),
+  },
+  {
+    id: "ctc-ad-ai",
+    name: ["Hand ad leads to the AI agent", "تحويل عملاء الإعلانات إلى وكيل الذكاء الاصطناعي"],
+    description: [
+      "When someone messages you from a click-to-chat ad, tag them “ad-lead” and let the AI agent reply.",
+      "عندما يراسلك شخص من إعلان «انقر للدردشة»، ضع عليه وسم «ad-lead» ودع وكيل الذكاء الاصطناعي يرد عليه.",
+    ],
+    triggerType: "click_to_chat_ad",
+    triggerConfig: { adIds: [] },
+    steps: () =>
+      chain(
+        { id: "tag", type: "update_data", config: { operation: "add_tag", tag: "ad-lead" }, next: "assign" },
+        { id: "assign", type: "assign", config: { target: "ai" } },
+      ),
+  },
+  {
+    id: "purchase-capi",
+    name: ["Report purchases to Meta", "إبلاغ Meta بعمليات الشراء"],
+    description: [
+      "When a contact becomes a customer, send a Purchase event to Meta so your ads learn who buys.",
+      "عندما تصبح جهة الاتصال عميلًا، أرسل حدث شراء إلى Meta لتتعلّم إعلاناتك من يشتري.",
+    ],
+    triggerType: "lifecycle_updated",
+    triggerConfig: { stages: ["customer"], includeCleared: false },
+    setup: [
+      "The purchase value comes from the contact's Value field. Change it if you track order totals elsewhere. Only contacts who came from a Meta ad are reported.",
+      "تُؤخذ قيمة الشراء من حقل «القيمة» في جهة الاتصال. غيّرها إذا كنت تتتبع قيم الطلبات في مكان آخر. لا يُبلَّغ إلا عن جهات الاتصال القادمة من إعلان على Meta.",
+    ],
+    incomplete: false,
+    steps: () =>
+      chain({ id: "capi", type: "send_capi_event", config: { eventName: "Purchase", value: "{{trigger.contact.value}}", currency: "JOD" } }),
+  },
+  {
+    id: "closed-lost",
+    name: ["Mark lost conversations as Churned", "تحويل المحادثات الخاسرة إلى «متوقف»"],
+    description: [
+      "When a conversation is closed as Lost, move the contact to the Churned lifecycle stage.",
+      "عند إغلاق محادثة بتصنيف «Lost»، انقل جهة الاتصال إلى مرحلة «متوقف» في دورة الحياة.",
+    ],
+    triggerType: "conversation_closed",
+    triggerConfig: { categoryNames: ["Lost"] },
+    steps: () => chain({ id: "lost", type: "update_lifecycle", config: { key: "churned" } }),
+  },
 ];
+
+/** Whether an installed template still needs a step finished before it can be published. */
+export const templateIncomplete = (tpl: WorkflowTemplate): boolean => tpl.incomplete ?? Boolean(tpl.setup);
 
 /**
  * Turns a template into an unsaved draft: fresh step ids, `steps.<id>`
@@ -226,31 +349,32 @@ export function instantiateTemplate(
   const steps: Record<string, WorkflowStep> = {};
   for (const step of Object.values(source.steps)) {
     const id = ids.get(step.id)!;
-    const copy = { ...step, id, config: rewriteRefs(step.config) } as WorkflowStep;
-    if (copy.type === "condition" || copy.type === "ai_condition") {
-      copy.thenNext = remap(copy.thenNext);
-      copy.elseNext = remap(copy.elseNext);
-    } else {
-      copy.next = remap(copy.next);
-    }
-    steps[id] = copy;
+    // Every lane (next, yes/no, branches, failure, timeout) and jump targets follow the new ids.
+    steps[id] = remapEdges({ ...step, id, config: rewriteRefs(step.config) } as WorkflowStep, remap);
   }
 
   const isStageTrigger = tpl.triggerType === "ticket_stage_changed";
-  const triggerConfig = isStageTrigger && opts.wonStageId ? { stageId: opts.wonStageId } : {};
+  const triggerConfig: Record<string, unknown> = {
+    ...(isStageTrigger && opts.wonStageId ? { stageId: opts.wonStageId } : {}),
+    ...(tpl.triggerConfig ? (JSON.parse(JSON.stringify(tpl.triggerConfig)) as Record<string, unknown>) : {}),
+  };
+  // Open unfinished templates on the step to finish, so the picker is right there.
+  const list = Object.values(steps);
+  const focus = templateIncomplete(tpl)
+    ? (list.find((s) => s.type === "send_whatsapp_template") ?? list.find((s) => s.type === "assign" && s.config.target === "team"))
+    : undefined;
 
   return {
     draft: {
       name: opts.tx(tpl.name[0], tpl.name[1]),
+      description: opts.tx(tpl.description[0], tpl.description[1]),
+      settings: {},
       triggerType: tpl.triggerType,
       triggerConfig,
       graph: { entry: remap(source.entry ?? undefined) ?? null, steps },
     },
     needsStage: isStageTrigger && !opts.wonStageId,
     setupNote: tpl.setup ? opts.tx(tpl.setup[0], tpl.setup[1]) : null,
-    // Open setup templates on the template step, so the picker is right there.
-    focusStepId: tpl.setup
-      ? (Object.values(steps).find((s) => s.type === "send_whatsapp_template")?.id ?? null)
-      : null,
+    focusStepId: focus?.id ?? null,
   };
 }

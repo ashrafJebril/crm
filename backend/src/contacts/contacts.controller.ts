@@ -11,6 +11,8 @@ import { BulkContactsDto, CreateContactDto, UpdateContactDto } from "./contacts.
 import { CurrentViewer, CurrentWorkspace } from "../common/current-workspace.decorator";
 import type { Viewer } from "../permissions/visibility";
 import { assertRequestPermission, type PermissionRequest } from "../permissions/permission.guard";
+import { CurrentActor } from "../lifecycle-stages/current-actor.decorator";
+import type { EventActor } from "../conversation-events/conversation-events.service";
 
 @Controller("contacts")
 export class ContactsController {
@@ -94,11 +96,16 @@ export class ContactsController {
   }
 
   @Post("bulk")
-  bulk(@CurrentWorkspace() workspaceId: string, @Body() dto: BulkContactsDto, @Req() req: PermissionRequest) {
+  bulk(
+    @CurrentWorkspace() workspaceId: string,
+    @Body() dto: BulkContactsDto,
+    @Req() req: PermissionRequest,
+    @CurrentActor() actor: EventActor,
+  ) {
     // The route needs contacts.update (permission map); a bulk delete must not
     // be a side door around contacts.delete.
     if (dto.op === "delete") assertRequestPermission(req, "contacts.delete");
-    return this.bulkSvc.run(workspaceId, dto);
+    return this.bulkSvc.run(workspaceId, dto, { actor });
   }
 
   @Get("stats")
@@ -163,8 +170,9 @@ export class ContactsController {
   create(
     @CurrentWorkspace() workspaceId: string,
     @Body() dto: CreateContactDto,
+    @CurrentActor() actor: EventActor,
   ) {
-    return this.svc.create(workspaceId, dto);
+    return this.svc.create(workspaceId, dto, { actor });
   }
 
   @Patch(":id")
@@ -172,8 +180,9 @@ export class ContactsController {
     @CurrentWorkspace() workspaceId: string,
     @Param("id") id: string,
     @Body() dto: UpdateContactDto,
+    @CurrentActor() actor: EventActor,
   ) {
-    return this.svc.update(workspaceId, id, dto);
+    return this.svc.update(workspaceId, id, dto, { actor });
   }
 
   @Delete(":id")

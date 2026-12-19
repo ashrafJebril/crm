@@ -3,7 +3,7 @@ import { WorkflowDispatchService } from "./workflow-dispatch.service";
 describe("WorkflowDispatchService", () => {
   let prisma: {
     workflow: { findMany: jest.Mock };
-    workflowRun: { create: jest.Mock };
+    workflowRun: { create: jest.Mock; findFirst: jest.Mock };
   };
   let runner: { run: jest.Mock };
   let isLocked: jest.Mock;
@@ -21,7 +21,7 @@ describe("WorkflowDispatchService", () => {
   beforeEach(() => {
     prisma = {
       workflow: { findMany: jest.fn().mockResolvedValue([workflow()]) },
-      workflowRun: { create: jest.fn().mockResolvedValue({ id: "run1" }) },
+      workflowRun: { create: jest.fn().mockResolvedValue({ id: "run1" }), findFirst: jest.fn().mockResolvedValue(null) },
     };
     runner = { run: jest.fn().mockResolvedValue(undefined) };
     isLocked = jest.fn().mockResolvedValue(false);

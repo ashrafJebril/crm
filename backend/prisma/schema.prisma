@@ -85,6 +85,11 @@ model User {
   apiKeysCreated          ApiKey[]          @relation("ApiKeyCreatedBy")
   webhookEndpointsCreated WebhookEndpoint[] @relation("WebhookEndpointCreatedBy")
 
+  /// Parity: presence heartbeat (status above is online | away | offline).
+  lastSeenAt          DateTime?
+  teamMemberships     TeamMember[]               @relation("UserTeamMemberships")
+  conversationCollabs ConversationCollaborator[] @relation("UserConversationCollabs")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -139,6 +144,17 @@ model Contact {
   ownerId         String?
   owner           User?              @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   fieldValues     CustomFieldValue[]
+
+  /// Parity: a blocked contact's inbound is hidden and never starts automation.
+  blockedAt          DateTime?
+  blockedById        String?
+  /// Parity: when `lifecycle` last changed (time-in-stage reporting).
+  lifecycleChangedAt DateTime?
+  /// Parity: ad attribution touches (AdReferral ids; no FK, a referral can be pruned).
+  firstAdReferralId  String?
+  lastAdReferralId   String?
+  lifecycleHistory   ContactLifecycleHistory[]
+  orders             Order[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -270,12 +286,36 @@ model Conversation {
   adReferredAt DateTime?
   adReferrals  AdReferral[] @relation("ConversationAdReferrals")
 
+  /// Parity (respond.io): conversation session state.
+  /// Snoozed until this time; an inbound message or the sweep clears it.
+  snoozedUntil      DateTime?
+  openedAt          DateTime?
+  /// contact | user | workflow | api | ad | widget | echo
+  openedSource      String?
+  closedAt          DateTime?
+  /// user | workflow | ai | auto_close | api | merge
+  closedBySource    String?
+  closedById        String?
+  closingCategoryId String?
+  closingCategory   ClosingCategory?           @relation(fields: [closingCategoryId], references: [id], onDelete: SetNull)
+  closingSummary    String?
+  /// Auto-close timer anchor: the last staff (human) outbound message.
+  lastHumanReplyAt  DateTime?
+  lastIncomingAt    DateTime?
+  teamId            String?
+  team              Team?                      @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  collaborators     ConversationCollaborator[]
+  events            ConversationEvent[]
+  orders            Order[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([contactId])
   @@index([workspaceId])
   @@index([lConversationId])
+  @@index([workspaceId, teamId])
+  @@index([snoozedUntil])
   @@index([workspaceId, assigneeId])
   @@index([workspaceId, channelId])
   @@index([workspaceId, adSourceId])
@@ -334,6 +374,14 @@ model Message {
   /// SP-11: the member who sent a staff message from the inbox (null for older rows, AI, customers and automations).
   /// No foreign key and no index (SP-11 ruling 4): a removed member's id stays and reads as "Former member".
   sentById String?
+
+  /// Parity: structured attachments [{type, url, mediaId, mime, title, caption, link, thumbnail, raw}].
+  /// type: image | video | audio | file | sticker | ig_post | ig_reel | story_mention | story_reply | share | template | unsupported
+  attachments  Json?
+  /// Parity: a page/app echo (sent outside the CRM).
+  isEcho       Boolean @default(false)
+  /// Messenger/Instagram message tag used on send (e.g. HUMAN_AGENT).
+  messagingTag String?
 
   workspaceId String
   workspace   Workspace @relation("WorkspaceMessages", fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -1040,6 +1088,11 @@ model Workflow {
   steps           Json      @default("{\"entry\": null, \"steps\": {}}")
   webhookSecret   String?
   lastScheduledAt DateTime?
+  /// Parity: {allowManualStop, exitConditions, oncePerContact}.
+  settings        Json      @default("{}")
+  /// Parity: bumped on every publish; runs keep their stepsSnapshot.
+  version         Int       @default(1)
+  description     String?
 
   workspaceId String
   workspace   Workspace @relation("WorkspaceWorkflows", fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -1076,15 +1129,20 @@ model LifecycleDelivery {
 }
 
 model WorkflowRun {
-  id            String    @id @default(cuid())
-  status        String // "running" | "waiting" | "completed" | "failed" | "cancelled"
-  context       Json      @default("{}")
-  stepsSnapshot Json      @default("{}")
-  cursor        Json      @default("{\"stepId\": null}")
-  result        Json      @default("{}")
-  resumeAt      DateTime?
-  isTest        Boolean   @default(false)
-  error         String?
+  id             String    @id @default(cuid())
+  status         String // "running" | "waiting" | "completed" | "failed" | "cancelled"
+  context        Json      @default("{}")
+  stepsSnapshot  Json      @default("{}")
+  cursor         Json      @default("{\"stepId\": null}")
+  result         Json      @default("{}")
+  resumeAt       DateTime?
+  isTest         Boolean   @default(false)
+  error          String?
+  /// Parity: the contact/conversation this run is about (null for contact-less triggers).
+  contactId      String?
+  conversationId String?
+  /// Parity: why the run ended (completed | stopped | exit_condition | failed | timeout | blocked).
+  endReason      String?
 
   workflowId String
   workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
@@ -1097,6 +1155,8 @@ model WorkflowRun {
 
   @@index([workspaceId, workflowId, startedAt])
   @@index([status, resumeAt])
+  @@index([workflowId, contactId, status])
+  @@index([workspaceId, contactId, status])
 }
 
 // ─── Notes ────────────────────────────────────────────────────────────────
@@ -1314,7 +1374,7 @@ model Workspace {
   commentLeads            CommentLead[]            @relation("WorkspaceCommentLeads")
   /// Loyalty OTP back-relation.
   otpDispatches           OtpDispatch[]            @relation("WorkspaceOtpDispatches")
-  workflowRuns           WorkflowRun[]            @relation("WorkspaceWorkflowRuns")
+  workflowRuns            WorkflowRun[]            @relation("WorkspaceWorkflowRuns")
   /// SP-24 back-relation.
   lifecycleDeliveries     LifecycleDelivery[]      @relation("WorkspaceLifecycleDeliveries")
 
@@ -1372,6 +1432,20 @@ model Workspace {
   logoMedia   Media?  @relation("WorkspaceLogo", fields: [logoMediaId], references: [id], onDelete: SetNull)
   /// SP-29: "#rrggbb", lower-case; null = default.
   brandColor  String?
+
+  /// Parity: auto-close a conversation this many minutes after the last staff reply (null = off; 30..20160).
+  autoCloseMinutes Int?
+  /// Parity: off | optional | category_required | all_required
+  closingNoteMode  String @default("off")
+
+  lifecycleStages    LifecycleStage[]          @relation("WorkspaceLifecycleStages")
+  lifecycleHistory   ContactLifecycleHistory[] @relation("WorkspaceLifecycleHistory")
+  teams              Team[]                    @relation("WorkspaceTeams")
+  closingCategories  ClosingCategory[]         @relation("WorkspaceClosingCategories")
+  conversationEvents ConversationEvent[]       @relation("WorkspaceConversationEvents")
+  orders             Order[]                   @relation("WorkspaceOrders")
+  capiSettings       CapiSettings?             @relation("WorkspaceCapiSettings")
+  capiEvents         CapiEvent[]               @relation("WorkspaceCapiEvents")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2528,4 +2602,228 @@ model OtpDispatch {
   @@index([accountId, providerMessageId])
   @@index([accountId, phoneHash, createdAt])
   @@index([createdAt])
+}
+
+// ─── respond.io parity: Phase 0 foundations ──────────────────────────────────
+
+/// Configurable contact lifecycle stages. Contact.lifecycle holds the stage `key`.
+model LifecycleStage {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation("WorkspaceLifecycleStages", fields: [workspaceId], references: [id], onDelete: Cascade)
+  key         String
+  name        String
+  emoji       String?
+  /// Read by the AI agent when it picks a stage.
+  description String?
+  position    Int       @default(0)
+  /// active | lost
+  kind        String    @default("active")
+  isDefault   Boolean   @default(false)
+  isWon       Boolean   @default(false)
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId, position])
+}
+
+model ContactLifecycleHistory {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation("WorkspaceLifecycleHistory", fields: [workspaceId], references: [id], onDelete: Cascade)
+  contactId      String
+  contact        Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  fromKey        String?
+  toKey          String?
+  /// user | ai | workflow | api | import | system
+  actorType      String
+  actorId        String?
+  conversationId String?
+  adReferralId   String?
+  createdAt      DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, toKey, createdAt])
+  @@index([contactId, createdAt])
+}
+
+model Team {
+  id                 String         @id @default(cuid())
+  workspaceId        String
+  workspace          Workspace      @relation("WorkspaceTeams", fields: [workspaceId], references: [id], onDelete: Cascade)
+  name               String
+  description        String?
+  /// manual | round_robin | least_open
+  assignmentMode     String         @default("manual")
+  onlineOnly         Boolean        @default(false)
+  /// Max open conversations per member for automatic assignment (null = no cap).
+  maxOpen            Int?
+  /// Round-robin pointer: the last member that received a conversation.
+  lastAssignedUserId String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  members            TeamMember[]
+  conversations      Conversation[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+model TeamMember {
+  teamId    String
+  userId    String
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User     @relation("UserTeamMemberships", fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([teamId, userId])
+  @@index([userId])
+}
+
+model ConversationCollaborator {
+  conversationId String
+  userId         String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation("UserConversationCollabs", fields: [userId], references: [id], onDelete: Cascade)
+  addedById      String?
+  createdAt      DateTime     @default(now())
+
+  @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model ClosingCategory {
+  id            String         @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace      @relation("WorkspaceClosingCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
+  name          String
+  /// Read by the AI when it picks the category on close.
+  description   String?
+  /// won | lost | neutral (outcome reporting).
+  outcome       String         @default("neutral")
+  /// Optional lost lifecycle stage key the contact moves to on close.
+  lostStageKey  String?
+  position      Int            @default(0)
+  archivedAt    DateTime?
+  createdAt     DateTime       @default(now())
+  conversations Conversation[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+/// System events on the conversation timeline (also a reporting fact source).
+model ConversationEvent {
+  id             String       @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace    @relation("WorkspaceConversationEvents", fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  contactId      String?
+  /// opened | closed | reopened | snoozed | unsnoozed | assigned | unassigned | team_assigned |
+  /// lifecycle_changed | workflow_started | workflow_ended | collaborator_added | collaborator_removed |
+  /// ad_referral | capi_sent | capi_failed | order_created | blocked | unblocked | takeover | ai_handback
+  type           String
+  /// user | ai | workflow | system | api | contact
+  actorType      String
+  actorId        String?
+  data           Json         @default("{}")
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([workspaceId, type, createdAt])
+}
+
+/// Raw inbound provider webhooks, kept for replay and backfill.
+model WebhookEventRaw {
+  id          String    @id @default(cuid())
+  /// meta_page | meta_whatsapp | zernio | telegram
+  provider    String
+  workspaceId String?
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  error       String?
+
+  @@index([provider, receivedAt])
+  @@index([workspaceId, receivedAt])
+}
+
+/// Sales: the source of truth for revenue (never a conversation state).
+model Order {
+  id               String        @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace     @relation("WorkspaceOrders", fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// Sent to Meta as the CAPI event_id (dedupe).
+  publicId         String        @unique @default(uuid())
+  contactId        String
+  contact          Contact       @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  conversationId   String?
+  conversation     Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  /// The AdReferral this order is attributed to, frozen at creation. No FK.
+  adReferralId     String?
+  attributionModel String        @default("last_touch")
+  value            Decimal       @db.Decimal(12, 3)
+  currency         String        @default("JOD")
+  /// pending | paid | cancelled | refunded
+  status           String        @default("paid")
+  items            Json?
+  note             String?
+  /// user | ai | workflow | api
+  createdByType    String        @default("user")
+  createdById      String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, adReferralId])
+  @@index([contactId])
+}
+
+model CapiSettings {
+  workspaceId           String    @id
+  workspace             Workspace @relation("WorkspaceCapiSettings", fields: [workspaceId], references: [id], onDelete: Cascade)
+  enabled               Boolean   @default(false)
+  datasetId             String?
+  /// enc:v1:… token with the dataset permission; falls back to the Meta Ads connection token.
+  accessTokenEnc        String?
+  /// Lifecycle stage key that sends Lead (null = never).
+  leadStageKey          String?
+  /// Send Purchase when an order is created.
+  purchaseOnOrder       Boolean   @default(true)
+  defaultCurrency       String    @default("JOD")
+  /// Meta test_event_code for Events Manager "Test events".
+  testEventCode         String?
+  attributionWindowDays Int       @default(7)
+  updatedAt             DateTime  @updatedAt
+}
+
+/// Outbox of Meta Conversions API events.
+model CapiEvent {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation("WorkspaceCapiEvents", fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// Purchase | Lead
+  eventName      String
+  eventId        String
+  orderId        String?
+  contactId      String?
+  conversationId String?
+  adReferralId   String?
+  payload        Json      @default("{}")
+  /// queued | sent | failed | dead | skipped
+  status         String    @default("queued")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  responseCode   Int?
+  responseBody   Json?
+  error          String?
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@unique([workspaceId, eventName, eventId])
+  @@index([status, nextAttemptAt])
+  @@index([workspaceId, createdAt])
 }

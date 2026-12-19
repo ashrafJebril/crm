@@ -8,14 +8,35 @@ import { Modal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { IconAlert, IconChev, IconPlay } from "@/icons";
 import type {
+  BranchConfig,
   Workflow,
+  WorkflowExportDoc,
   WorkflowRun,
+  WorkflowRunsPage,
+  WorkflowSettings,
+  WorkflowStats,
   WorkflowStep,
   WorkflowStepGraph,
   WorkflowStepType,
-} from "@/lib/types";
-import { duplicateStep, insertStep, orderedStepIds, pruneUnreachable, removalImpact, removeStep, type InsertPoint } from "./graph";
-import { countIssues, validateStep, validateTrigger, variablesFor } from "./stepMeta";
+} from "./types";
+import { MAX_STEPS } from "./types";
+import {
+  branchLaneImpact,
+  duplicateStep,
+  insertStep,
+  orderedStepIds,
+  pruneUnreachable,
+  removalImpact,
+  removeStep,
+  setBranchConfig,
+  setFailureBranch,
+  stepCount,
+  type InsertPoint,
+} from "./graph";
+import { STEP_META, allVariables, countIssues, validateStep, validateTrigger, variablesFor } from "./stepMeta";
+import { WorkflowSettingsModal } from "./WorkflowSettingsModal";
+import { newBranchId } from "./config/ParityStepForms";
+import { useLifecycleStages, useManualWorkflows, useTeamMembers } from "./config/dataSources";
 import { FlowCanvas, TRIGGER_NODE_ID } from "./FlowCanvas";
 import { StepInspector } from "./StepInspector";
 import { useStageOptions } from "./config/StepConfigForms";
@@ -48,20 +69,65 @@ function defaultConfigFor(type: WorkflowStepType): WorkflowStep["config"] {
       return { operation: "add_tag", tag: "" };
     case "delay":
       return { amount: 1, unit: "hours" };
+    case "notify_staff":
+      return { recipient: "assignee", messageKey: "" };
+    case "branch":
+      return { branches: [{ id: newBranchId(), label: "Branch 1", match: "all", conditions: [] }] };
+    case "assign":
+      return { target: "ai" };
+    case "open_conversation":
+      return {};
+    case "close_conversation":
+      return {};
+    case "add_comment":
+      return { text: "" };
+    case "jump_to":
+      return { stepId: "", maxJumps: 3 };
+    case "trigger_workflow":
+      return { workflowId: "" };
+    case "date_time":
+      return { timezone: "Asia/Amman", mode: "business_hours", hours: {} };
+    case "http_request":
+      return { method: "GET", url: "" };
+    case "update_lifecycle":
+      return { key: "" };
+    case "send_capi_event":
+      return { eventName: "Purchase", value: "", currency: "JOD" };
+    case "create_order":
+      return { value: "", currency: "JOD" };
+    case "ask_question":
+      return { text: "", type: "text", timeoutMinutes: 1440 };
   }
 }
+
+/** Saves a JSON document as a file download. */
+function downloadJson(doc: unknown, filename: string) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const safeFileName = (name: string) => (name.trim() || "workflow").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 80);
 
 type Draft = WorkflowDraft;
 
 const snapshot = (d: Draft) => JSON.stringify(d);
-const BLANK: Draft = { name: "", triggerType: "contact_created", triggerConfig: {}, graph: EMPTY_GRAPH };
+const BLANK: Draft = { name: "", description: "", settings: {}, triggerType: "contact_created", triggerConfig: {}, graph: EMPTY_GRAPH };
 
 export function WorkflowBuilder({
   workflowId,
   template,
   onClose,
+  onOpen,
 }: {
   workflowId: string | null;
+  /** Opens another workflow (after Duplicate). */
+  onOpen?: (id: string) => void;
   /** Unsaved starting point when installing a template. */
   template?: { draft: WorkflowDraft; needsStage: boolean; setupNote?: string | null; focusStepId?: string | null };
   onClose: () => void;
@@ -74,7 +140,7 @@ export function WorkflowBuilder({
 
   const [id, setId] = useState<string | null>(workflowId);
   // A template starts as an unsaved draft, so "Unsaved changes" shows until the first save.
-  const [draft, setDraft] = useState<Draft>(template?.draft ?? BLANK);
+  const [draft, setDraft] = useState<Draft>(template?.draft ? { description: "", settings: {}, ...template.draft } : BLANK);
   const [saved, setSaved] = useState<string>(snapshot(BLANK));
   const [status, setStatus] = useState<Workflow["status"]>("draft");
   const [webhookSecret, setWebhookSecret] = useState<string | null>(null);
@@ -94,6 +160,9 @@ export function WorkflowBuilder({
   const [showTest, setShowTest] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; dropped: number } | null>(null);
+  const [pendingBranch, setPendingBranch] = useState<{ id: string; config: BranchConfig; dropped: number } | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [version, setVersion] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
   const { can } = usePermissions();
@@ -105,6 +174,8 @@ export function WorkflowBuilder({
     if (!wfQ.data) return;
     const loaded: Draft = {
       name: wfQ.data.name,
+      description: wfQ.data.description ?? "",
+      settings: wfQ.data.settings ?? {},
       triggerType: wfQ.data.triggerType,
       triggerConfig: wfQ.data.triggerConfig ?? {},
       graph: wfQ.data.steps ?? EMPTY_GRAPH,
@@ -114,13 +185,25 @@ export function WorkflowBuilder({
     setSaved(snapshot(loaded));
     setStatus(wfQ.data.status);
     setWebhookSecret(wfQ.data.webhookSecret);
+    setVersion(wfQ.data.version ?? null);
   }, [wfQ.data]);
 
-  const runsQ = useFetch<WorkflowRun[]>(id ? `/workflows/${id}/runs` : null);
-  const runCount = runsQ.data?.length ?? 0;
+  // The paged form returns {items,total}; an older server returns a plain array.
+  const runsQ = useFetch<WorkflowRunsPage | WorkflowRun[]>(id ? `/workflows/${id}/runs?paged=1&limit=1` : null);
+  const runCount = Array.isArray(runsQ.data) ? runsQ.data.length : (runsQ.data?.total ?? 0);
+  const runCountCapped = Array.isArray(runsQ.data) && runCount >= 50;
+  const statsQ = useFetch<WorkflowStats>(id ? `/workflows/${id}/stats` : null);
+  const counts = statsQ.data?.steps ?? null;
+
+  const lifecycleStages = useLifecycleStages();
+  const teamMembers = useTeamMembers();
+  const manualWorkflows = useManualWorkflows(id);
 
   const stageOptions = useStageOptions();
   const { name, triggerType, triggerConfig, graph } = draft;
+  const settings: WorkflowSettings = draft.settings ?? {};
+  const total = useMemo(() => stepCount(graph), [graph]);
+  const canAdd = total < MAX_STEPS;
   const dirty = snapshot(draft) !== saved;
 
   // Warn before a full page unload drops unsaved edits.
@@ -143,7 +226,7 @@ export function WorkflowBuilder({
     const map: Record<string, string | null> = {
       [TRIGGER_NODE_ID]: validateTrigger(triggerType, triggerConfig, tx) ?? stageIssue,
     };
-    for (const sid of order) map[sid] = validateStep(graph.steps[sid], tx);
+    for (const sid of order) map[sid] = validateStep(graph.steps[sid], tx, graph);
     return map;
     // tx only changes with the language.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,18 +235,32 @@ export function WorkflowBuilder({
 
   const labelByPath = useMemo(() => {
     const map = new Map<string, string>();
-    for (const v of variablesFor(triggerType, graph, null, tx)) map.set(v.path, v.label);
-    order.forEach((sid, i) => {
-      if (graph.steps[sid].type === "ask_agent") map.set(`steps.${sid}.answer`, tx(`AI answer (step ${i + 1})`, `إجابة الذكاء (الخطوة ${i + 1})`));
-    });
+    for (const v of allVariables(triggerType, graph, tx, triggerConfig)) map.set(v.path, v.label);
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerType, graph, order, t.lang]);
+  }, [triggerType, triggerConfig, graph, t.lang]);
+  const triggerVariables = useMemo(
+    () => variablesFor(triggerType, EMPTY_GRAPH, null, tx, triggerConfig),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [triggerType, triggerConfig, t.lang],
+  );
   const stageLabel = useCallback((sid: string) => stageOptions.find((s) => s.id === sid)?.label, [stageOptions]);
   const summaryCtx = useMemo(
-    () => ({ tx, variableLabel: (p: string) => labelByPath.get(p) ?? p, stageLabel }),
+    () => ({
+      tx,
+      variableLabel: (p: string) => labelByPath.get(p) ?? p,
+      stageLabel,
+      userLabel: (uid: string) => teamMembers.find((m) => m.id === uid)?.name,
+      workflowLabel: (wid: string) => manualWorkflows.find((w) => w.id === wid)?.name,
+      stepLabel: (sid: string) => {
+        const i = order.indexOf(sid);
+        const s = graph.steps[sid];
+        return s ? `${i + 1}. ${tx(STEP_META[s.type].en, STEP_META[s.type].ar)}` : undefined;
+      },
+      lifecycleLabel: (key: string) => lifecycleStages.find((s) => s.key === key)?.name,
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [labelByPath, stageLabel, t.lang],
+    [labelByPath, stageLabel, teamMembers, manualWorkflows, lifecycleStages, order, graph, t.lang],
   );
 
   const setGraph = (fn: (g: WorkflowStepGraph) => WorkflowStepGraph) => setDraft((d) => ({ ...d, graph: fn(d.graph) }));
@@ -173,6 +270,8 @@ export function WorkflowBuilder({
   const updateMut = useMutation<SavePayload & { id: string }, Workflow>(({ id: wid, ...input }) => api.patch(`/workflows/${wid}`, input));
   const activateMut = useMutation<string, Workflow>((wid) => api.post(`/workflows/${wid}/activate`));
   const deactivateMut = useMutation<string, Workflow>((wid) => api.post(`/workflows/${wid}/deactivate`));
+  const stopMut = useMutation<string, Workflow>((wid) => api.post(`/workflows/${wid}/stop`));
+  const duplicateMut = useMutation<string, Workflow>((wid) => api.post(`/workflows/${wid}/duplicate`));
 
   /** A failed save/activate/pause: the system-workflow 409 gets its copy; other messages as before. */
   const actionError = (e: unknown) => (isSystemLocked(e) ? lifecycleErrorText(e, tx) : (e as Error).message);
@@ -193,13 +292,21 @@ export function WorkflowBuilder({
     }
     const finalName = name.trim() || tx("Untitled workflow", "أتمتة بلا عنوان");
     const next: Draft = { ...draft, name: finalName, graph: pruneUnreachable(graph) };
-    const payload: SavePayload = { name: next.name, triggerType: next.triggerType, triggerConfig: next.triggerConfig, steps: next.graph };
+    const payload: SavePayload = {
+      name: next.name,
+      description: next.description ?? "",
+      settings: next.settings ?? {},
+      triggerType: next.triggerType,
+      triggerConfig: next.triggerConfig,
+      steps: next.graph,
+    };
     setBusy(true);
     try {
       const res = id ? await updateMut.mutate({ ...payload, id }) : await createMut.mutate(payload);
       setId(res.id);
       setStatus(res.status);
       setWebhookSecret(res.webhookSecret);
+      if (res.version != null) setVersion(res.version);
       setDraft(next);
       setSaved(snapshot(next));
       if (!opts.quiet) toast(tx("Workflow saved", "تم حفظ الأتمتة"), "success");
@@ -217,8 +324,10 @@ export function WorkflowBuilder({
     if (!wid) return;
     setBusy(true);
     try {
-      setStatus((await activateMut.mutate(wid)).status);
-      toast(tx("Workflow is live", "الأتمتة تعمل الآن"), "success");
+      const res = await activateMut.mutate(wid);
+      setStatus(res.status);
+      if (res.version != null) setVersion(res.version);
+      toast(tx("Workflow published", "تم نشر الأتمتة"), "success");
     } catch (e) {
       setError(actionError(e));
     } finally {
@@ -239,12 +348,56 @@ export function WorkflowBuilder({
     }
   }
 
+  async function onStop() {
+    if (!id) return;
+    setBusy(true);
+    try {
+      setStatus((await stopMut.mutate(id)).status);
+      toast(tx("Workflow stopped. Runs in progress were ended.", "أُوقفت الأتمتة وأُنهيت التشغيلات الجارية."), "info");
+      runsQ.refetch();
+    } catch (e) {
+      setError(actionError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDuplicateWorkflow() {
+    const wid = dirty || !id ? await save({ quiet: true }) : id;
+    if (!wid) return;
+    setBusy(true);
+    try {
+      const copy = await duplicateMut.mutate(wid);
+      toast(tx("Workflow duplicated", "تم نسخ الأتمتة"), "success");
+      onOpen?.(copy.id);
+    } catch (e) {
+      setError(actionError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExport() {
+    if (!id) return;
+    if (dirty) toast(tx("Exporting the last saved version", "يتم تصدير آخر نسخة محفوظة"), "info");
+    try {
+      const doc = await api.get<WorkflowExportDoc>(`/workflows/${id}/export`);
+      downloadJson(doc, `${safeFileName(doc.name ?? name)}.json`);
+    } catch (e) {
+      setError(actionError(e));
+    }
+  }
+
   async function onTest() {
     const wid = dirty || !id ? await save({ quiet: true }) : id;
     if (wid) setShowTest(true);
   }
 
   function onInsert(at: InsertPoint, type: WorkflowStepType) {
+    if (!canAdd) {
+      toast(tx(`A workflow can have at most ${MAX_STEPS} steps`, `يمكن أن تحتوي الأتمتة على ${MAX_STEPS} خطوة كحد أقصى`), "error");
+      return;
+    }
     const step = { id: newStepId(), type, config: defaultConfigFor(type) } as WorkflowStep;
     setGraph((g) => insertStep(g, at, step));
     setSelectedId(step.id);
@@ -262,7 +415,22 @@ export function WorkflowBuilder({
     setPendingDelete(null);
   }
 
+  function onBranchConfig(sid: string, config: BranchConfig) {
+    const step = graph.steps[sid];
+    if (step?.type !== "branch") return;
+    const kept = new Set(config.branches.map((b) => b.id));
+    const dropped = new Set<string>();
+    for (const b of step.config.branches) if (!kept.has(b.id)) branchLaneImpact(graph, sid, b.id).forEach((x) => dropped.add(x));
+    if (dropped.size > 0) setPendingBranch({ id: sid, config, dropped: dropped.size });
+    else setGraph((g) => setBranchConfig(g, sid, config));
+  }
+
+  function onFailureBranch(sid: string, on: boolean) {
+    setGraph((g) => setFailureBranch(g, sid, on));
+  }
+
   function onDuplicate(sid: string) {
+    if (!canAdd) return;
     const copyId = newStepId();
     setGraph((g) => duplicateStep(g, sid, copyId));
     setSelectedId(copyId);
@@ -279,6 +447,9 @@ export function WorkflowBuilder({
     const first = order.find((sid) => issues[sid]);
     if (first) setSelectedId(first);
   }
+
+  const pendingStep = pendingDelete ? graph.steps[pendingDelete.id] : undefined;
+  const pendingIsCondition = pendingStep?.type === "condition" || pendingStep?.type === "ai_condition";
 
   const activateBlocked = issueCount > 0 || !graph.entry;
   const activateTitle = !graph.entry
@@ -314,8 +485,19 @@ export function WorkflowBuilder({
             placeholder={tx("Name this workflow", "سمِّ هذه الأتمتة")}
             aria-label={tx("Workflow name", "اسم الأتمتة")}
           />
-          <span className={`badge ${status === "active" ? "ok" : ""}`.trim()}>
-            {status === "active" ? tx("Active", "نشطة") : tx("Draft", "مسودة")}
+          <span className={`badge ${status === "active" ? "ok" : status === "stopped" ? "bad" : ""}`.trim()}>
+            {status === "active" ? tx("Active", "نشطة") : status === "stopped" ? tx("Stopped", "متوقفة") : tx("Draft", "مسودة")}
+          </span>
+          {version != null && version > 0 && (
+            <span className="muted mono" style={{ fontSize: 11 }} title={tx("Published version", "النسخة المنشورة")}>
+              v{version}
+            </span>
+          )}
+          <span
+            className={`wf-step-count mono ${canAdd ? "" : "full"}`.trim()}
+            title={tx(`A workflow can have at most ${MAX_STEPS} steps`, `يمكن أن تحتوي الأتمتة على ${MAX_STEPS} خطوة كحد أقصى`)}
+          >
+            {total} / {MAX_STEPS}
           </span>
           {dirty && <span className="wf-unsaved">{tx("Unsaved changes", "تغييرات غير محفوظة")}</span>}
         </div>
@@ -333,7 +515,7 @@ export function WorkflowBuilder({
             onClick={() => setTab("runs")}
           >
             {tx("Runs", "التشغيلات")}
-            {id && runCount > 0 && <span className="mono"> · {runCount >= 50 ? "50+" : runCount}</span>}
+            {id && runCount > 0 && <span className="mono"> · {runCountCapped ? "50+" : runCount}</span>}
           </button>
         </div>
         <div className="wf-head-actions">
@@ -345,6 +527,25 @@ export function WorkflowBuilder({
                 : tx(`${issueCount} steps need attention`, `${issueCount} خطوات تحتاج إلى انتباه`)}
             </button>
           )}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowSettings(true)}
+            aria-label={tx("Workflow settings", "إعدادات الأتمتة")}
+            title={tx("Workflow settings", "إعدادات الأتمتة")}
+          >
+            ⚙ {tx("Settings", "الإعدادات")}
+          </button>
+          {id && (
+            <button type="button" className="btn" onClick={onDuplicateWorkflow} disabled={busy || !can("workflows.create")}>
+              {tx("Duplicate", "نسخ")}
+            </button>
+          )}
+          {id && (
+            <button type="button" className="btn" onClick={onExport} disabled={busy}>
+              {tx("Export", "تصدير")}
+            </button>
+          )}
           <button type="button" className="btn" onClick={onTest} disabled={busy || !graph.entry || !canEditWf} title={noPermTip}>
             <IconPlay w={12} />
             {tx("Test", "اختبار")}
@@ -353,9 +554,26 @@ export function WorkflowBuilder({
             {tx("Save", "حفظ")}
           </button>
           {status === "active" ? (
-            <button type="button" className="btn" onClick={onDeactivate} disabled={busy || !canEditWf} title={noPermTip}>
-              {tx("Pause", "إيقاف")}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={onDeactivate}
+                disabled={busy || !canEditWf}
+                title={canEditWf ? tx("Back to draft. Runs in progress keep going.", "العودة إلى مسودة. تستمر التشغيلات الجارية.") : noPermTip}
+              >
+                {tx("Unpublish", "إلغاء النشر")}
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={onStop}
+                disabled={busy || !canEditWf}
+                title={canEditWf ? tx("Stop the workflow and end every run in progress", "إيقاف الأتمتة وإنهاء كل التشغيلات الجارية") : noPermTip}
+              >
+                {tx("Stop", "إيقاف")}
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -364,7 +582,7 @@ export function WorkflowBuilder({
               disabled={busy || activateBlocked || !canEditWf}
               title={canEditWf ? activateTitle : noPermTip}
             >
-              {tx("Activate", "تفعيل")}
+              {tx("Publish", "نشر")}
             </button>
           )}
         </div>
@@ -434,6 +652,8 @@ export function WorkflowBuilder({
               ctx={summaryCtx}
               zoom={zoom}
               tx={tx}
+              canAdd={canAdd}
+              counts={counts}
             />
           </div>
           <StepInspector
@@ -448,10 +668,13 @@ export function WorkflowBuilder({
             onStepConfig={(sid, config) =>
               setGraph((g) => ({ ...g, steps: { ...g.steps, [sid]: { ...g.steps[sid], config } as WorkflowStep } }))
             }
+            onBranchConfig={onBranchConfig}
+            onFailureBranch={onFailureBranch}
             onDelete={requestDelete}
             onDuplicate={onDuplicate}
             onClose={() => setSelectedId(null)}
-            variablesFor={(sid) => variablesFor(triggerType, graph, sid, tx)}
+            variablesFor={(sid) => variablesFor(triggerType, graph, sid, tx, triggerConfig)}
+            triggerVariables={triggerVariables}
             stageOptions={stageOptions}
             workflowId={id}
             webhookSecret={webhookSecret}
@@ -459,7 +682,16 @@ export function WorkflowBuilder({
           />
         </div>
       ) : (
-        <ExecutionsTab workflowId={id} tx={tx} lang={t.lang} />
+        <ExecutionsTab
+          workflowId={id}
+          tx={tx}
+          lang={t.lang}
+          canStop={canEditWf}
+          onChanged={() => {
+            runsQ.refetch();
+            statsQ.refetch();
+          }}
+        />
       )}
 
       {showTest && id && (
@@ -469,9 +701,52 @@ export function WorkflowBuilder({
           onClose={() => {
             setShowTest(false);
             runsQ.refetch();
+            statsQ.refetch();
           }}
           tx={tx}
         />
+      )}
+
+      {showSettings && (
+        <WorkflowSettingsModal
+          settings={settings}
+          description={draft.description ?? ""}
+          manualTrigger={triggerType === "manual"}
+          variables={triggerVariables}
+          onSave={(nextSettings, description) => {
+            setDraft((d) => ({ ...d, settings: nextSettings, description }));
+            setShowSettings(false);
+          }}
+          onClose={() => setShowSettings(false)}
+          tx={tx}
+        />
+      )}
+
+      {pendingBranch && (
+        <Modal onClose={() => setPendingBranch(null)} label={tx("Remove branch", "حذف الفرع")}>
+          <h3 style={{ marginTop: 0 }}>{tx("Remove this branch?", "حذف هذا الفرع؟")}</h3>
+          <p className="muted" style={{ fontSize: 13 }}>
+            {pendingBranch.dropped === 1
+              ? tx("The 1 step on its lane will be deleted.", "ستُحذف الخطوة الموجودة في مساره.")
+              : tx(`The ${pendingBranch.dropped} steps on its lane will be deleted.`, `ستُحذف ${pendingBranch.dropped} خطوات من مساره.`)}
+          </p>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+            <button type="button" className="btn" onClick={() => setPendingBranch(null)}>
+              {tx("Cancel", "إلغاء")}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                const { id: sid, config } = pendingBranch;
+                setGraph((g) => setBranchConfig(g, sid, config));
+                setPendingBranch(null);
+              }}
+            >
+              {tx("Remove", "حذف")}
+            </button>
+          </div>
+        </Modal>
       )}
 
       {confirmLeave && (
@@ -502,10 +777,22 @@ export function WorkflowBuilder({
       )}
 
       {pendingDelete && (
-        <Modal onClose={() => setPendingDelete(null)} label={tx("Delete condition", "حذف الشرط")}>
-          <h3 style={{ marginTop: 0 }}>{tx("Delete this condition?", "حذف هذا الشرط؟")}</h3>
+        <Modal onClose={() => setPendingDelete(null)} label={tx("Delete step", "حذف الخطوة")}>
+          <h3 style={{ marginTop: 0 }}>
+            {pendingIsCondition ? tx("Delete this condition?", "حذف هذا الشرط؟") : tx("Delete this step?", "حذف هذه الخطوة؟")}
+          </h3>
           <p className="muted" style={{ fontSize: 13 }}>
-            {pendingDelete.dropped === 1
+            {!pendingIsCondition
+              ? pendingDelete.dropped === 1
+                ? tx(
+                    "Steps on its main lane move up to take its place. The 1 step on its other lanes will be deleted.",
+                    "ستنتقل خطوات مساره الرئيسي لتأخذ مكانه. وستُحذف الخطوة الموجودة في مساراته الأخرى.",
+                  )
+                : tx(
+                    `Steps on its main lane move up to take its place. The ${pendingDelete.dropped} steps on its other lanes will be deleted.`,
+                    `ستنتقل خطوات مساره الرئيسي لتأخذ مكانه. وستُحذف ${pendingDelete.dropped} خطوات من مساراته الأخرى.`,
+                  )
+              : pendingDelete.dropped === 1
               ? tx(
                   "Steps on the Yes lane move up to take its place. The 1 step on the No lane will be deleted.",
                   "ستنتقل خطوات مسار نعم لتأخذ مكانه. وستُحذف الخطوة الموجودة في مسار لا.",

@@ -710,4 +710,77 @@ export const ROUTE_PERMISSIONS: Record<string, RouteRule> = {
   "GET /home": "authenticated",
   "POST /home/seen": "authenticated",
   "POST /home/day1/dismiss": "authenticated",
+
+  // ── respond.io parity ─────────────────────────────────────────────────
+  // Each workstream adds its routes ONLY inside its own block below.
+  "GET /conversations/:id/events": "conversations.view",
+  // ── parity:lifecycle-contacts ──
+  "GET /lifecycle-stages": "contacts.view",
+  "POST /lifecycle-stages": "settings.manage",
+  "PUT /lifecycle-stages/order": "settings.manage",
+  "PATCH /lifecycle-stages/:id": "settings.manage",
+  "DELETE /lifecycle-stages/:id": "settings.manage",
+  "POST /contacts/:id/lifecycle": "contacts.update",
+  "GET /contacts/:id/lifecycle-history": "contacts.view",
+  "POST /contacts/:id/block": "contacts.update",
+  "POST /contacts/:id/unblock": "contacts.update",
+  // ── /parity:lifecycle-contacts ──
+  // ── parity:routing ──
+  "POST /conversations/:id/close": "conversations.update",
+  "POST /conversations/:id/open": "conversations.update",
+  "POST /conversations/:id/snooze": "conversations.update",
+  "POST /conversations/:id/unsnooze": "conversations.update",
+  "POST /conversations/:id/assign": "conversations.update",
+  "POST /conversations/:id/takeover": "conversations.update",
+  "POST /conversations/:id/handback": "conversations.update",
+  "GET /conversations/:id/collaborators": "conversations.view",
+  "POST /conversations/:id/collaborators": "conversations.update",
+  "DELETE /conversations/:id/collaborators/:userId": "conversations.update",
+  // The close dialog reads the closing-note mode for every member who can close.
+  "GET /settings/conversations": "conversations.view",
+  "PATCH /settings/conversations": "settings.update",
+  // The close dialog lists categories for every member who can close.
+  "GET /closing-categories": "conversations.view",
+  "POST /closing-categories": "settings.update",
+  "PATCH /closing-categories/:id": "settings.update",
+  "DELETE /closing-categories/:id": "settings.update",
+  // The assign menu lists teams for every member who can assign.
+  "GET /teams": "conversations.view",
+  "POST /teams": "members.update",
+  "PATCH /teams/:id": "members.update",
+  "DELETE /teams/:id": "members.update",
+  "PUT /teams/:id/members": "members.update",
+  "GET /team/presence": "members.view",
+  // ── /parity:routing ──
+  // ── parity:meta ──
+  // Raw Meta webhook replay: /admin/* is membership-exempt; SuperAdminGuard decides.
+  "POST /admin/webhook-raw/:id/replay": "authenticated",
+  // Facebook / Instagram "Refresh permissions" (resubscribe the Page to the app).
+  "POST /channels/:id/health/resubscribe": "channels.update",
+  // ── /parity:meta ──
+  // ── parity:orders-capi ──
+  // Orders: recording / changing one is a contact write; reading is contacts.view.
+  "POST /orders": "contacts.update",
+  "GET /orders": "contacts.view",
+  "PATCH /orders/:id": "contacts.update",
+  "GET /contacts/:id/orders": "contacts.view",
+  // Meta Conversions API: a connector setting (token, dataset) and its outbox monitor.
+  "GET /settings/capi": "connectors.view",
+  "PUT /settings/capi": "connectors.manage",
+  "POST /settings/capi/test": "connectors.manage",
+  "GET /capi/events": "connectors.view",
+  "POST /capi/events/:id/retry": "connectors.manage",
+  // ── /parity:orders-capi ──
+  // ── parity:workflows ──
+  "POST /workflows/import": "workflows.create",
+  "POST /workflows/:id/duplicate": "workflows.create",
+  "GET /workflows/:id/export": "workflows.view",
+  "GET /workflows/:id/stats": "workflows.view",
+  "POST /workflows/:id/stop": "workflows.update",
+  "POST /workflows/:id/trigger": "workflows.update",
+  // Agents stop a contact's run from the inbox; the service also requires
+  // settings.allowManualStop unless the member holds workflows.update.
+  "POST /workflows/runs/:runId/stop": "contacts.update",
+  "GET /contacts/:id/workflow-runs": "contacts.view",
+  // ── /parity:workflows ──
 };

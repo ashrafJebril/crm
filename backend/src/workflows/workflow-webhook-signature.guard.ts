@@ -9,6 +9,11 @@ export interface WorkflowWebhookRow {
   status: string;
   steps: unknown;
   webhookSecret: string | null;
+  /** Parity: {identifier?, variables?} for the contact lookup / variable mapping. */
+  triggerConfig?: unknown;
+  settings?: unknown;
+  systemKey?: string | null;
+  name?: string;
 }
 
 /**

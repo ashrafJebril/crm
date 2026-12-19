@@ -17,10 +17,15 @@ import { ModulesTab } from "./settings/ModulesTab";
 import { LifecycleTab } from "./settings/LifecycleTab";
 import { DevelopersTab } from "./settings/developers/DevelopersTab";
 import { BillingTab } from "./settings/BillingTab";
+// respond.io parity
+import { LifecycleStagesTab } from "./settings/LifecycleStagesTab";
+import { TeamsTab } from "./settings/TeamsTab";
+import { ConversationSettingsTab } from "./settings/ConversationSettingsTab";
+import { SalesTrackingTab } from "./settings/SalesTrackingTab";
 
-type Tab = "workspace" | "modules" | "members" | "integrations" | "aiKnowledge" | "pipelines" | "automaticMessages" | "savedReplies" | "developers" | "billing" | "profile";
+type Tab = "workspace" | "modules" | "members" | "integrations" | "aiKnowledge" | "pipelines" | "automaticMessages" | "savedReplies" | "developers" | "billing" | "profile" | "lifecycleStages" | "teams" | "conversations" | "salesTracking";
 
-const TAB_IDS: readonly Tab[] = ["workspace", "modules", "members", "integrations", "aiKnowledge", "pipelines", "automaticMessages", "savedReplies", "developers", "billing", "profile"];
+const TAB_IDS: readonly Tab[] = ["workspace", "modules", "members", "integrations", "aiKnowledge", "pipelines", "automaticMessages", "savedReplies", "developers", "billing", "profile", "lifecycleStages", "teams", "conversations", "salesTracking"];
 
 /**
  * The active tab lives IN THE URL (`#/settings?tab=aiKnowledge`), not in
@@ -88,6 +93,11 @@ function SettingsImpl() {
     ...(can("api_keys.view") ? [{ id: "developers" as const, label: "Developers", ar: "المطورون" }] : []),
     // SP-28: read-only billing over Kewy data.
     ...(can("billing.view") ? [{ id: "billing" as const, label: "Billing", ar: "الفوترة" }] : []),
+    // respond.io parity
+    ...(can("contacts.view") ? [{ id: "lifecycleStages" as const, label: "Lifecycle", ar: "مراحل العميل" }] : []),
+    ...(can("members.view") ? [{ id: "teams" as const, label: "Teams", ar: "الفرق" }] : []),
+    ...(can("conversations.manage") ? [{ id: "conversations" as const, label: "Conversations", ar: "المحادثات" }] : []),
+    ...(can("settings.view") ? [{ id: "salesTracking" as const, label: "Sales tracking", ar: "تتبع المبيعات" }] : []),
     { id: "profile", label: "Profile", ar: "حسابي" },
   ];
 
@@ -139,6 +149,10 @@ function SettingsImpl() {
           {tab === "savedReplies" && <SavedRepliesTab />}
           {tab === "developers" && can("api_keys.view") && <DevelopersTab />}
           {tab === "billing" && can("billing.view") && <BillingTab />}
+          {tab === "lifecycleStages" && <LifecycleStagesTab />}
+          {tab === "teams" && <TeamsTab />}
+          {tab === "conversations" && <ConversationSettingsTab />}
+          {tab === "salesTracking" && <SalesTrackingTab />}
           {tab === "profile" && <ProfileTab />}
         </div>
       </div>
